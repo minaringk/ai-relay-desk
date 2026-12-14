@@ -7,7 +7,7 @@ import { ModelSelect } from '../components/ModelSelect'
 
 const FLOWS: { id: FlowType; name: string; desc: string }[] = [
   { id: 'relay', name: 'Relay', desc: 'Worker 1명 + 폴백 체인. 쿼터/레이트/컨텍스트 초과 시 자동 인계' },
-  { id: 'crosscheck', name: 'Cross-check', desc: 'Worker 작성 → 다른 브랜드 Reviewer 리뷰 → 수정, PASS까지 최대 K회' },
+  { id: 'crosscheck', name: 'Cross-check', desc: 'Worker 작성 → Reviewer(아무 모델, 같은 모델도 가능) 리뷰 → 수정, PASS까지 최대 K회' },
   { id: 'tester', name: 'Tester loop', desc: '작업 폴더에서 검증 명령 실행, 실패 로그로 반복 수정' },
   { id: 'panel', name: 'Panel', desc: '같은 질문을 N개 모델에 병렬 → Judge가 근거 기반 통합' }
 ]

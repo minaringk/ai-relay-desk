@@ -98,6 +98,8 @@ export interface Settings {
   handoffRecentMessages: number
   /** rate_limit 재시도 횟수 (스펙: 2) */
   rateLimitRetries: number
+  /** quota로 인계할 때 같은 프로바이더(계정)의 다음 모델은 건너뜀 (예: Claude 구독 한도) */
+  skipSameProviderOnQuota: boolean
 }
 
 /** 모델 참조 "providerId:model" (model에 ':'가 있어도 첫 ':' 기준 분리) */

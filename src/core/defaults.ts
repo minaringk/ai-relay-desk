@@ -43,5 +43,6 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultChain: ['mock-quota:mock-q', 'mock:mock-a'],
   autoApproveCommands: false,
   handoffRecentMessages: 8,
-  rateLimitRetries: 2
+  rateLimitRetries: 2,
+  skipSameProviderOnQuota: true
 }

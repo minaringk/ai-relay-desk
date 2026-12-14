@@ -99,12 +99,11 @@ export function chainFor(config: TaskConfig, role: RoleName): string[] {
   return config.roles[role]?.chain.filter(Boolean) ?? []
 }
 
-/** 작업 설정 검증. errors는 실행 불가, warnings는 안내만. brandOf: providerId → 브랜드 */
-export function validateTaskConfig(
-  config: TaskConfig,
-  workdir: string | undefined,
-  brandOf?: (providerId: string) => string | undefined
-): { errors: string[]; warnings: string[] } {
+/**
+ * 작업 설정 검증. errors는 실행 불가, warnings는 안내만.
+ * 모델 조합은 자유: 같은 프로바이더의 다른 모델, 같은 모델을 여러 역할에 쓰는 것 모두 허용한다.
+ */
+export function validateTaskConfig(config: TaskConfig, workdir: string | undefined): { errors: string[]; warnings: string[] } {
   const errors: string[] = []
   const warnings: string[] = []
   const worker = chainFor(config, 'worker')
@@ -112,11 +111,6 @@ export function validateTaskConfig(
   if (config.flow === 'crosscheck') {
     const reviewer = chainFor(config, 'reviewer')
     if (!reviewer.length) errors.push('Cross-check에는 Reviewer 모델이 필요합니다.')
-    else if (brandOf && worker.length) {
-      const wb = brandOf(parseModelRef(worker[0]).providerId)
-      const rb = brandOf(parseModelRef(reviewer[0]).providerId)
-      if (wb && wb === rb) warnings.push(`Reviewer가 Worker와 같은 브랜드(${wb})입니다. 교차 검증 효과를 위해 다른 브랜드를 권장합니다.`)
-    }
   }
   if (config.flow === 'tester') {
     if (!workdir) errors.push('Tester loop에는 작업 폴더가 필요합니다.')
@@ -127,6 +121,26 @@ export function validateTaskConfig(
     if (!chainFor(config, 'judge').length) errors.push('Panel에는 Judge 모델이 필요합니다.')
   }
   return { errors, warnings }
+}
+
+/**
+ * 인계 대상 체인 위치 계산. 기본은 바로 다음 칸(같은 프로바이더의 다른 모델도 가능).
+ * quota이고 skipSameProvider가 켜져 있으면, 쿼터가 계정 단위로 끝났다고 보고
+ * 소진된 모델과 같은 프로바이더의 모델들을 건너뛴다.
+ */
+export function nextChainIndex(
+  chain: string[],
+  idx: number,
+  reason: HandoffReason,
+  skipSameProvider: boolean | undefined
+): { next: number; skipped: string[] } {
+  const skipped: string[] = []
+  let next = idx + 1
+  if (reason === 'quota' && skipSameProvider) {
+    const pid = parseModelRef(chain[idx]).providerId
+    while (next < chain.length && parseModelRef(chain[next]).providerId === pid) skipped.push(chain[next++])
+  }
+  return { next, skipped }
 }
 
 export class Engine {
@@ -397,10 +411,12 @@ export class Engine {
     const chain = chainFor(task.config, role)
     const idx = task.active[role] ?? 0
     const from = chain[idx]
-    const to = chain[idx + 1]
+    const { next, skipped } = nextChainIndex(chain, idx, reason, this.deps.getSettings().skipSameProviderOnQuota)
+    const to = chain[next]
+    const skipNote = skipped.length ? ` (같은 프로바이더라 건너뜀: ${skipped.join(', ')})` : ''
     if (!to) {
-      this.addItem(taskId, 'handoff', `${from} → (없음): ${REASON_LABEL[reason]} — 넘겨받을 모델이 없습니다.`, { from, to: null, reason, role })
-      throw new ChainExhaustedError(`${role} 폴백 체인이 모두 소진되었습니다 (마지막 사유: ${REASON_LABEL[reason]}).`)
+      this.addItem(taskId, 'handoff', `${from} → (없음): ${REASON_LABEL[reason]} — 넘겨받을 모델이 없습니다.${skipNote}`, { from, to: null, reason, role, skipped })
+      throw new ChainExhaustedError(`${role} 폴백 체인이 모두 소진되었습니다 (마지막 사유: ${REASON_LABEL[reason]}${skipNote}).`)
     }
     // 쿼터 소진·레이트 리밋이면 현재 모델은 호출 불가 → 다음 모델이 요약부터
     let refreshed = false
@@ -413,14 +429,15 @@ export class Engine {
     }
     const pending: PendingHandoff = { from, to, reason, needsSummary: !refreshed }
     this.setTask(taskId, {
-      active: { ...this.mustTask(taskId).active, [role]: idx + 1 },
+      active: { ...this.mustTask(taskId).active, [role]: next },
       pending: { ...this.mustTask(taskId).pending, [role]: pending }
     })
-    this.addItem(taskId, 'handoff', `${from} → ${to} · ${REASON_LABEL[reason]}`, {
+    this.addItem(taskId, 'handoff', `${from} → ${to} · ${REASON_LABEL[reason]}${skipNote}`, {
       from,
       to,
       reason,
       role,
+      skipped,
       ledgerUpdatedBy: refreshed ? 'from' : 'to'
     })
   }

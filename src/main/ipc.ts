@@ -87,7 +87,6 @@ export function registerIpc(s: Services): void {
 
 export function registerTaskIpc(s: Services, host: EngineHost): void {
   const { engine, store } = host
-  const brandOf = (pid: string) => s.status().find((p) => p.id === pid)?.brand
   ipcMain.handle('tasks:list', () => store.listTasks().map((t) => ({ ...t, running: engine.isRunning(t.id) })))
   ipcMain.handle('tasks:get', (_e, id: string) => {
     const task = store.getTask(id)
@@ -97,9 +96,9 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const cost = usage.reduce((sum, u) => sum + estimateCost(prices, u.model, u.input, u.output), 0)
     return { task: { ...task, running: engine.isRunning(id) }, items: store.listItems(id), usage, cost }
   })
-  ipcMain.handle('tasks:validate', (_e, config: TaskConfig, workdir?: string) => validateTaskConfig(config, workdir, brandOf))
+  ipcMain.handle('tasks:validate', (_e, config: TaskConfig, workdir?: string) => validateTaskConfig(config, workdir))
   ipcMain.handle('tasks:create', (_e, input: { title?: string; goal: string; workdir?: string; config: TaskConfig }) => {
-    const v = validateTaskConfig(input.config, input.workdir, brandOf)
+    const v = validateTaskConfig(input.config, input.workdir)
     if (v.errors.length) throw new Error(v.errors.join('\n'))
     return engine.createTask(input)
   })

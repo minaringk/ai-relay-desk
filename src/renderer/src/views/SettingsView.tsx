@@ -111,7 +111,7 @@ export function SettingsView({ providers, refresh }: Props) {
 
       <section>
         <h2>기본 폴백 체인</h2>
-        <p className="muted small">새 작업의 Worker 체인 기본값. 앞 모델이 쿼터/레이트/컨텍스트 초과로 멈추면 다음 모델이 이어받습니다.</p>
+        <p className="muted small">새 작업의 Worker 체인 기본값. 앞 모델이 쿼터/레이트/컨텍스트 초과로 멈추면 다음 모델이 이어받습니다. 같은 프로바이더의 다른 모델도 넣을 수 있습니다 (예: Opus → Sonnet → GPT).</p>
         <ChainEditor providers={providers} chain={settings.defaultChain} onChange={(defaultChain) => save({ ...settings, defaultChain })} />
       </section>
 
@@ -143,6 +143,10 @@ export function SettingsView({ providers, refresh }: Props) {
           <label>
             인계 시 넘길 최근 메시지 수
             <input type="number" min={1} max={50} value={settings.handoffRecentMessages} onChange={(e) => save({ ...settings, handoffRecentMessages: Number(e.target.value) })} />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={settings.skipSameProviderOnQuota} onChange={(e) => save({ ...settings, skipSameProviderOnQuota: e.target.checked })} />
+            쿼터 소진(quota)으로 인계할 때 같은 프로바이더의 다음 모델은 건너뛰기 — 구독 한도처럼 계정 단위로 끝나는 쿼터용. 레이트 리밋·컨텍스트 초과일 때는 같은 프로바이더의 다른 모델로도 이어받습니다.
           </label>
           <label>
             레이트 리밋 재시도 횟수 (이후 인계)

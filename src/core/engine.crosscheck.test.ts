@@ -85,11 +85,16 @@ describe('Cross-check 흐름', () => {
     expect(h.store.getTask(t.id)!.status).toBe('done')
   })
 
-  it('Reviewer가 Worker와 같은 브랜드면 경고, Reviewer 누락은 오류', () => {
-    const brand = (pid: string) => ({ anthropic: 'Anthropic', 'claude-cli': 'Anthropic', openai: 'OpenAI' })[pid]
-    expect(validateTaskConfig(cc(['anthropic:x'], ['claude-cli:y']), undefined, brand).warnings[0]).toMatch(/같은 브랜드/)
-    expect(validateTaskConfig(cc(['anthropic:x'], ['openai:y']), undefined, brand).warnings).toHaveLength(0)
-    expect(validateTaskConfig(cc(['anthropic:x'], []), undefined, brand).errors[0]).toMatch(/Reviewer/)
+  it('Reviewer는 아무 모델이나 가능: 같은 프로바이더·같은 모델이어도 경고/오류 없음, 누락만 오류', () => {
+    for (const [w, r] of [
+      ['anthropic:claude-opus-5-5', 'anthropic:claude-sonnet-5-5'],
+      ['anthropic:claude-opus-5-5', 'anthropic:claude-opus-5-5'],
+      ['anthropic:claude-opus-5-5', 'claude-cli:sonnet'],
+      ['anthropic:claude-opus-5-5', 'openai:gpt-5']
+    ]) {
+      expect(validateTaskConfig(cc([w], [r]), undefined)).toEqual({ errors: [], warnings: [] })
+    }
+    expect(validateTaskConfig(cc(['anthropic:x'], []), undefined).errors[0]).toMatch(/Reviewer/)
   })
 
   it('판정 파싱', () => {

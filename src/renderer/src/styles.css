@@ -249,6 +249,10 @@ a { color: var(--accent-fg); }
 .chain-strip { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; font-size: 12px; }
 .chain-strip .chip { padding: 1px 8px; border-radius: 4px; border: 1px solid var(--border); font-family: var(--mono); font-size: 11px; }
 .chain-strip .chip.active { color: #fff; border-color: transparent; }
+.chain-strip .chip.standby { opacity: .55; border-style: dashed; }
+.chain-strip .chip .tag { font-family: var(--sans, inherit); font-size: 9.5px; margin-right: 5px; color: var(--muted); }
+.hint-box { display: flex; align-items: center; gap: 9px; margin-top: 10px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); border-radius: 6px; background: color-mix(in srgb, var(--accent) 8%, transparent); font-size: 12.5px; }
+.hint-box > span { flex: 1; }
 .chain-strip .chip.spent { text-decoration: line-through; opacity: .55; }
 .status-pill { font-size: 10.5px; padding: 1px 8px; border-radius: 4px; background: var(--code-bg); font-family: var(--mono); text-transform: uppercase; letter-spacing: .06em; }
 .status-pill.running { background: var(--accent); color: var(--accent-ink); }

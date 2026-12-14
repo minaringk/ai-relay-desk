@@ -149,6 +149,9 @@ a { color: var(--accent-fg); }
 .q-probe { margin-left: 6px; background: none; border: 1px solid var(--border); color: var(--text); border-radius: 4px; padding: 0 5px; font: inherit; font-size: 10.5px; cursor: pointer; }
 .q-probe:hover:not(:disabled) { border-color: var(--accent); }
 .q-probe:disabled { opacity: .6; cursor: default; }
+.q-reset { display: flex; justify-content: flex-end; align-items: center; gap: 3px; font-family: var(--mono); font-size: 10px; color: var(--faint, var(--muted)); }
+.q-reset .ico { width: 9px; height: 9px; }
+.q-reset.out { color: var(--text); }
 .q-empty { font-size: 11.5px; color: var(--muted); padding: 0 2px; }
 
 /* 잔여량 상세 (사용량 화면) */

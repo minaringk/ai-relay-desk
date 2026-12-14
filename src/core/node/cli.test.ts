@@ -28,7 +28,7 @@ process.stdin.on('end', () => {
   chmodSync(bin, 0o755)
 })
 
-function setup(type: 'cli-claude' | 'cli-codex' | 'cli-gemini', lines: unknown[], env: Record<string, string> = {}, extraArgs?: string[]) {
+function setup(type: 'cli-claude' | 'cli-codex' | 'cli-gemini' | 'cli-antigravity', lines: unknown[], env: Record<string, string> = {}, extraArgs?: string[]) {
   const out = join(dir, `${type}-${Math.random()}.out`)
   const log = join(dir, `${type}-${Math.random()}.log`)
   writeFileSync(out, lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n')
@@ -136,6 +136,55 @@ describe('gemini -p 어댑터', () => {
     const r = await b.p.run(req(dir), () => {}, new AbortController().signal)
     expect(r.error?.kind).toBe('auth')
     expect(r.error?.message).toContain('--skip-trust')
+  })
+})
+
+describe('Gemini 계정 문제 / 임시 폴더 신뢰', () => {
+  it('작업 폴더가 없으면 앱 전용 임시 폴더만 --skip-trust, 작업 폴더가 있으면 붙이지 않음', async () => {
+    const a = setup('cli-gemini', [{ type: 'result', status: 'success', stats: {} }])
+    await a.p.run(req(), () => {}, new AbortController().signal)
+    expect(a.seen().args).toContain('--skip-trust')
+    const b = setup('cli-gemini', [{ type: 'result', status: 'success', stats: {} }])
+    await b.p.run(req(dir), () => {}, new AbortController().signal)
+    expect(b.seen().args).not.toContain('--skip-trust')
+  })
+  it('Code Assist for individuals 지원 종료 → auth + 조치 안내 (실제 관찰 문구)', async () => {
+    const { p } = setup('cli-gemini', [], {
+      FAKE_CODE: '1',
+      FAKE_STDERR: 'An unexpected critical error occurred: This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google'
+    })
+    const r = await p.run(req(), () => {}, new AbortController().signal)
+    expect(r.error?.kind).toBe('auth')
+    expect(r.error?.message).toContain('GEMINI_API_KEY')
+    expect(r.error?.message).toContain('no longer supported')
+  })
+})
+
+describe('agy (Antigravity) 어댑터', () => {
+  it('프롬프트는 인자로, result.response가 최종 답, 사용량', async () => {
+    const { p, seen } = setup('cli-antigravity', [
+      { event: 'init', conversation_id: 'c', init: { cwd: '/x' } },
+      { event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'planner_response' } },
+      { event: 'result', result: { status: 'SUCCESS', response: 'OK', usage: { input_tokens: 10, output_tokens: 2, thinking_tokens: 3, cache_read_tokens: 5 }, finished_reason: 'stop' } }
+    ])
+    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.error).toBeUndefined()
+    expect(r.text).toBe('OK')
+    expect(r.usage).toEqual({ input: 15, output: 5 })
+    const s = seen()
+    expect(s.args.slice(0, 2)).toEqual(['-p', expect.stringContaining('USER-TASK')])
+    expect(s.args).toEqual(expect.arrayContaining(['--output-format', 'stream-json', '--mode', 'accept-edits', '--model', 'sonnet']))
+    expect(s.stdin).toBe('')
+  })
+  it('쿼터 소진 (실제 관찰: result ERROR + stderr AGY_ERROR) → quota', async () => {
+    const { p } = setup(
+      'cli-antigravity',
+      [{ event: 'result', result: { status: 'ERROR', response: '', error: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 22h.', finished_reason: 'error', usage: {} } }],
+      { FAKE_CODE: '3', FAKE_STDERR: 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached.","status":"RESOURCE_EXHAUSTED","error_code":429}' }
+    )
+    const r = await p.run(req(), () => {}, new AbortController().signal)
+    expect(r.error?.kind).toBe('quota')
+    expect(r.error?.message).toContain('RESOURCE_EXHAUSTED')
   })
 })
 

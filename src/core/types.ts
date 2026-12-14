@@ -63,6 +63,7 @@ export type ProviderType =
   | 'cli-claude'
   | 'cli-codex'
   | 'cli-gemini'
+  | 'cli-antigravity'
   | 'mock'
 
 export interface ProviderConfig {
@@ -103,6 +104,8 @@ export interface Settings {
   skipSameProviderOnQuota: boolean
   /** 세션·워크트리 탐색기 */
   explorer: ExplorerSettings
+  /** 첫 실행 안내: API 키가 없어 CLI 로그인 프로바이더를 기본 체인으로 제안한 기록 */
+  onboarding?: { cliChainSuggested?: string[]; dismissed?: boolean }
 }
 
 /** 모델 참조 "providerId:model" (model에 ':'가 있어도 첫 ':' 기준 분리) */

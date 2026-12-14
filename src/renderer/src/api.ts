@@ -17,6 +17,8 @@ export interface ProviderStatus {
   cliPath?: string
   cliVersion?: string
   cliArgs?: string
+  cliLoggedIn?: boolean
+  cliLogin?: string
 }
 
 export type ChatEvent =
@@ -49,7 +51,7 @@ export const api = {
   },
   providers: {
     status: () => call<ProviderStatus[]>('providers:status'),
-    test: (id: string) => call<{ ok: boolean; models?: string[]; error?: string }>('providers:test', id)
+    test: (id: string) => call<{ ok: boolean; models?: string[]; error?: string; reply?: string; seconds?: number }>('providers:test', id)
   },
   chat: {
     send: (chatId: string, ref: string, messages: ChatMessage[], system?: string) => call<void>('chat:send', chatId, ref, messages, system),
@@ -136,7 +138,7 @@ export const explorer = {
   gitStatus: (id: string) => call<GitStatus>('explorer:gitStatus', id),
   openOriginal: (id: string) => call<string>('explorer:openOriginal', id),
   openFolder: (id: string, how: 'finder' | 'editor' | 'terminal') => call<void>('explorer:openFolder', id, how),
-  takeover: (input: { id: string; flow: 'relay' | 'crosscheck'; workerChain: string[]; reviewerChain?: string[]; instruction: string }) => call<Task>('explorer:takeover', input),
+  takeover: (input: { id: string; flow: 'relay' | 'crosscheck'; workerChain: string[]; reviewerChain?: string[]; instruction: string; workdir?: string }) => call<Task>('explorer:takeover', input),
   clearCache: () => call<ExplorerStatus>('explorer:clearCache')
 }
 

@@ -264,7 +264,13 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
             )}
             {typeof meta.status === 'string' && streaming && <span className="muted small">{meta.status}</span>}
           </div>
-          {item.content ? <Markdown text={item.content} /> : streaming ? <span className="typing">●●●</span> : null}
+          {item.content ? (
+            <Markdown text={item.content} />
+          ) : streaming ? (
+            <span className="typing">●●●</span>
+          ) : meta.ledgerUpdated ? (
+            <span className="muted small">(본문 없이 Task Ledger만 갱신함 — 오른쪽 Ledger 패널 참고)</span>
+          ) : null}
           {!!meta.error && <div className="error-text">{(meta.error as { kind: string }).kind} 오류</div>}
         </div>
       )

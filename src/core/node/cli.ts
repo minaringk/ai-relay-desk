@@ -6,12 +6,13 @@ import { join } from 'node:path'
 import { classifyError, normalizeError } from '../errors'
 import type { ModelInfo, Provider, ProviderError, ProviderType, RunRequest, RunResult, StreamEvent, Usage } from '../types'
 
-export type CliType = Extract<ProviderType, 'cli-claude' | 'cli-codex' | 'cli-gemini'>
+export type CliType = Extract<ProviderType, 'cli-claude' | 'cli-codex' | 'cli-gemini' | 'cli-antigravity'>
 
 export const CLI_BINARIES: Record<CliType, string> = {
   'cli-claude': 'claude',
   'cli-codex': 'codex',
-  'cli-gemini': 'gemini'
+  'cli-gemini': 'gemini',
+  'cli-antigravity': 'agy'
 }
 
 export interface CliOptions {
@@ -37,7 +38,9 @@ interface ParseState {
 }
 
 interface CliSpec {
-  args(model: string | undefined, hasWorkdir: boolean, cwd: string, system?: string): string[]
+  /** promptInArgs면 prompt 인자로 프롬프트를 받는다 (stdin은 비움) */
+  args(model: string | undefined, hasWorkdir: boolean, cwd: string, system?: string, prompt?: string): string[]
+  promptInArgs?: boolean
   /** stdin으로 보낼 프롬프트 */
   prompt(req: RunRequest, systemInArgs: boolean): string
   systemInArgs: boolean
@@ -54,6 +57,48 @@ function joinMessages(req: RunRequest): string {
 const withSystem = (req: RunRequest) => (req.system ? `<instructions>\n${req.system}\n</instructions>\n\n` : '') + joinMessages(req)
 
 const SPECS: Record<CliType, CliSpec> = {
+  // agy -p "<prompt>" --output-format stream-json [--model m] --mode accept-edits|plan  (Google Antigravity CLI)
+  // 이벤트: {event:'init'} {event:'step_update', step_update:{step_type,state}} {event:'result', result:{status, response, error, usage}}
+  'cli-antigravity': {
+    systemInArgs: false,
+    promptInArgs: true,
+    args: (model, hasWorkdir, _cwd, _system, prompt) => [
+      '-p',
+      prompt ?? '',
+      '--output-format',
+      'stream-json',
+      // 작업 폴더가 있을 때만 파일 편집 허용, 없으면 계획(읽기) 모드
+      '--mode',
+      hasWorkdir ? 'accept-edits' : 'plan',
+      ...(model ? ['--model', model] : [])
+    ],
+    prompt: withSystem,
+    line(o, st, emit) {
+      const ev = o.event
+      if (ev === 'step_update') {
+        const su = o.step_update as Record<string, any> | undefined
+        if (su?.step_type && su.step_type !== 'user_input' && su.state === 'RUNNING') emit({ type: 'status', message: `단계: ${su.step_type}` })
+      } else if (ev === 'result') {
+        const r = (o.result ?? {}) as Record<string, any>
+        const u = (r.usage ?? {}) as Record<string, unknown>
+        st.usage.input = num(u.input_tokens) + num(u.cache_read_tokens)
+        st.usage.output = num(u.output_tokens) + num(u.thinking_tokens)
+        st.stopReason = String(r.finished_reason ?? r.status ?? '')
+        if (String(r.status).toUpperCase() === 'ERROR' || r.error) {
+          st.error = normalizeError({ message: String(r.error || r.finished_reason || 'agy 오류') })
+        } else if (typeof r.response === 'string' && r.response) {
+          // 최종 응답 (스트리밍 텍스트 이벤트는 형식이 확인되지 않아 결과만 사용)
+          if (!st.text) emit({ type: 'text', delta: r.response })
+          st.text = r.response
+        }
+      } else if (typeof (o as any).text === 'string' && /delta|message|text/.test(String(ev))) {
+        st.text += (o as any).text
+        st.streamed = true
+        emit({ type: 'text', delta: (o as any).text })
+      }
+    }
+  },
+
   // claude -p --output-format stream-json --verbose --include-partial-messages
   'cli-claude': {
     systemInArgs: true,
@@ -159,6 +204,8 @@ const SPECS: Record<CliType, CliSpec> = {
       'stream-json',
       '--approval-mode',
       hasWorkdir ? 'auto_edit' : 'plan',
+      // 작업 폴더가 없을 때 쓰는 앱 전용 빈 임시 폴더만 신뢰 처리 (사용자 폴더의 신뢰 검사는 우회하지 않음)
+      ...(hasWorkdir ? [] : ['--skip-trust']),
       ...(model ? ['-m', model] : [])
     ],
     prompt: withSystem,
@@ -207,7 +254,11 @@ export class CliProvider implements Provider {
     const hasWorkdir = !!req.cwd
     const cwd = req.cwd || scratchDir()
     const model = req.model && req.model !== 'default' ? req.model : undefined
-    const args = [...spec.args(model, hasWorkdir, cwd, spec.systemInArgs ? req.system : undefined), ...(this.opts.extraArgs ?? [])]
+    const promptText = spec.prompt(req, spec.systemInArgs)
+    const args = [
+      ...spec.args(model, hasWorkdir, cwd, spec.systemInArgs ? req.system : undefined, spec.promptInArgs ? promptText : undefined),
+      ...(this.opts.extraArgs ?? [])
+    ]
     const st: ParseState = { text: '', usage: { input: 0, output: 0 }, stopReason: '', streamed: false }
 
     return new Promise((resolve) => {
@@ -265,13 +316,33 @@ export class CliProvider implements Provider {
           const msg = (stderr.trim() || st.text.trim() || `종료 코드 ${code}${sig ? ` (${sig})` : ''}`).slice(-1500)
           error = { kind: classifyError({ message: msg }), message: msg }
         }
+        // 계정·플랜 문제: Google이 Gemini CLI의 개인 OAuth(Code Assist for individuals) 로그인을 더 이상 받지 않음
+        if (error && /no longer supported for Gemini Code Assist|migrate to the Antigravity/i.test(stderr + error.message)) {
+          error = {
+            kind: 'auth',
+            message:
+              'Gemini CLI의 Google 계정 로그인(Code Assist for individuals)이 Google 쪽에서 지원 종료되었습니다. ' +
+              'GEMINI_API_KEY(AI Studio 키)로 인증하거나 Vertex AI를 쓰거나, Antigravity CLI(agy) 프로바이더를 사용하세요. [원문] ' +
+              (/An unexpected critical error occurred: (.*)/.exec(stderr)?.[1] ?? error.message).slice(0, 300)
+          }
+        }
+        // agy: stderr의 AGY_ERROR JSON에 더 자세한 원문이 있음
+        const agy = /AGY_ERROR: (\{.*\})/.exec(stderr)?.[1]
+        if (error && agy) {
+          try {
+            const j = JSON.parse(agy) as { short_error?: string }
+            if (j.short_error) error = { ...error, kind: classifyError({ message: j.short_error }), message: j.short_error }
+          } catch {
+            /* 무시 */
+          }
+        }
         if (error && error.kind === 'other' && /not running in a trusted directory/i.test(stderr + error.message)) {
           error = { kind: 'auth', message: 'Gemini CLI가 이 폴더를 신뢰하지 않습니다. 설정 > Gemini CLI 추가 인자에 --skip-trust 를 넣거나 터미널에서 폴더를 신뢰하세요.' }
         }
         done({ text: st.text.trim(), usage: st.usage, stopReason: error ? 'error' : st.stopReason || 'end_turn', error })
       })
       child.stdin.on('error', () => {})
-      child.stdin.end(spec.prompt(req, spec.systemInArgs))
+      child.stdin.end(spec.promptInArgs ? '' : promptText)
     })
   }
 }

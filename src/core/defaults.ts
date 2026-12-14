@@ -8,6 +8,7 @@ export const BRAND: Record<ProviderType, string> = {
   'cli-codex': 'OpenAI',
   gemini: 'Google',
   'cli-gemini': 'Google',
+  'cli-antigravity': 'Google',
   'openai-compat': '호환',
   mock: 'Mock'
 }
@@ -21,6 +22,7 @@ export const NEEDS_KEY: Record<ProviderType, 'required' | 'optional' | 'none'> =
   'cli-claude': 'none',
   'cli-codex': 'none',
   'cli-gemini': 'none',
+  'cli-antigravity': 'none',
   mock: 'none'
 }
 
@@ -34,6 +36,7 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
   { id: 'claude-cli', type: 'cli-claude', label: 'Claude Code CLI', enabled: true, models: ['default', 'opus', 'sonnet', 'haiku'] },
   { id: 'codex-cli', type: 'cli-codex', label: 'Codex CLI', enabled: true, models: ['default'] },
   { id: 'gemini-cli', type: 'cli-gemini', label: 'Gemini CLI', enabled: true, models: ['default', 'gemini-2.5-pro', 'gemini-2.5-flash'] },
+  { id: 'antigravity-cli', type: 'cli-antigravity', label: 'Antigravity CLI (agy)', enabled: true, models: ['default'] },
   { id: 'mock', type: 'mock', label: 'Mock (키 없이 테스트)', enabled: true, models: ['mock-a', 'mock-b'] },
   { id: 'mock-quota', type: 'mock', label: 'Mock (2번째 호출에 쿼터 소진)', enabled: true, models: ['mock-q'], mockFailAt: [{ call: 2, kind: 'quota' }] }
 ]

@@ -46,3 +46,10 @@ describe('가격표', () => {
     expect(estimateCost({}, 'p:unknown', 100, 100)).toBe(0)
   })
 })
+
+describe('실제 CLI 에러 문구 (이 Mac에서 관찰)', () => {
+  it('agy 쿼터 소진 → quota', () => {
+    expect(classifyError({ message: 'RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 22h14m19s.' })).toBe('quota')
+    expect(classifyError({ message: 'Individual quota reached. Please upgrade your subscription to increase your limits.' })).toBe('quota')
+  })
+})

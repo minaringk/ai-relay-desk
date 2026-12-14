@@ -19,6 +19,7 @@ const TYPE_LABEL: Record<ProviderType, string> = {
   'cli-claude': 'CLI · claude -p',
   'cli-codex': 'CLI · codex exec',
   'cli-gemini': 'CLI · gemini -p',
+  'cli-antigravity': 'CLI · agy -p',
   mock: 'Mock'
 }
 
@@ -210,10 +211,10 @@ function ProviderCard({
   }
   const test = async () => {
     setBusy(true)
-    setMsg('연결 테스트 중…')
+    setMsg(cfg.type.startsWith('cli-') ? '짧은 실제 호출로 확인 중… (구독 사용량 소량)' : '연결 테스트 중…')
     const r = await api.providers.test(cfg.id)
     setBusy(false)
-    setMsg(r.ok ? `연결 성공 · 모델 ${r.models?.length ?? 0}개` : `실패: ${r.error}`)
+    setMsg(r.ok ? (r.reply !== undefined ? `응답 확인 "${r.reply}" · ${r.seconds}s` : `연결 성공 · 모델 ${r.models?.length ?? 0}개`) : `실패: ${r.error}`)
     await refresh()
   }
 
@@ -253,6 +254,12 @@ function ProviderCard({
           <div className="muted small mono" style={{ wordBreak: 'break-all' }}>
             {status?.cliPath ? `${status.cliPath}${status.cliVersion ? ` · ${status.cliVersion}` : ''}` : 'PATH에서 찾지 못함 — 설치 후 "CLI 다시 감지"'}
           </div>
+          {status?.cliPath && (
+            <div className="small" style={{ color: status.cliLoggedIn === true ? 'var(--ok)' : status.cliLoggedIn === false ? 'var(--danger)' : 'var(--muted)' }}>
+              {status.cliLoggedIn === true ? '로그인됨' : status.cliLoggedIn === false ? '로그인 안 됨' : '로그인 확인 불가'}
+              {status.cliLogin ? ` · ${status.cliLogin}` : ''}
+            </div>
+          )}
           <label className="small">
             추가 인자 (선택{cfg.type === 'cli-gemini' ? ', 예: --skip-trust' : ''})
             <input className="mono" defaultValue={cfg.cliArgs ?? ''} onBlur={(e) => e.target.value !== (cfg.cliArgs ?? '') && onPatch({ cliArgs: e.target.value.trim() })} />

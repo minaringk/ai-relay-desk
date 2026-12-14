@@ -46,3 +46,45 @@ export async function detectBinary(bin: string, path: string): Promise<{ path?: 
   const version = (await sh(p, ['--version'], 8000)).trim().split('\n')[0]
   return { path: p, version: version || undefined }
 }
+
+// ---------- CLI 로그인 감지 (인증 파일 내용은 읽지 않는다) ----------
+
+export interface CliLogin {
+  /** true/false: 확인됨, undefined: 확인할 방법이 없음 */
+  loggedIn?: boolean
+  detail?: string
+}
+
+/** `claude auth status` (JSON) — 이메일 등은 버리고 로그인 여부·방식만 */
+export function parseClaudeAuthStatus(out: string): CliLogin {
+  try {
+    const j = JSON.parse(out) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: string }
+    return { loggedIn: !!j.loggedIn, detail: j.loggedIn ? [j.authMethod, j.subscriptionType].filter(Boolean).join(' · ') : '로그인 안 됨' }
+  } catch {
+    return {}
+  }
+}
+
+/** `codex login status` — 성공 시 "Logged in using ChatGPT" 같은 한 줄 */
+export function parseCodexLoginStatus(out: string, ok: boolean): CliLogin {
+  const line = out.split('\n').find((l) => /logged in/i.test(l))?.trim() ?? ''
+  if (ok && /logged in/i.test(line)) return { loggedIn: true, detail: line.replace(/^Logged in using /i, '').slice(0, 60) }
+  if (/not logged in/i.test(out)) return { loggedIn: false, detail: '로그인 안 됨' }
+  return {}
+}
+
+/**
+ * 첫 실행 시 API 키가 없으면 로그인이 확인된 CLI를 기본 체인으로 제안 (Orca처럼 설치된 에이전트 CLI 사용).
+ * 로그인이 확인된 것만 넣는다 — Gemini/agy처럼 확인 방법이 없거나 실패한 CLI는 넣지 않는다.
+ */
+export function suggestCliChain(
+  clis: { id: string; type: string; installed: boolean; loggedIn?: boolean }[],
+  hasApiKeys: boolean
+): string[] {
+  if (hasApiKeys) return []
+  const order = ['cli-claude', 'cli-codex', 'cli-gemini', 'cli-antigravity']
+  return clis
+    .filter((c) => c.installed && c.loggedIn === true)
+    .sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type))
+    .map((c) => `${c.id}:default`)
+}

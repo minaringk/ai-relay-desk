@@ -57,6 +57,8 @@ export interface TakeoverInput {
   workerChain: string[]
   reviewerChain?: string[]
   instruction: string
+  /** 작업 폴더 지정 (없으면 세션의 프로젝트 폴더, 빈 문자열이면 작업 폴더 없이) */
+  workdir?: string
 }
 
 export class ExplorerHost {
@@ -282,7 +284,7 @@ export class ExplorerHost {
     const task = this.engine.engine.importSession({
       title: `↪ ${label}`.slice(0, 80),
       goal: item.title || item.firstMessage || `${item.source} 세션 이어서 진행`,
-      workdir: isDir(item.project) ? item.project : undefined,
+      workdir: input.workdir !== undefined ? (isDir(input.workdir) ? input.workdir : undefined) : isDir(item.project) ? item.project : undefined,
       config,
       from: `${item.source}:${item.nativeId.slice(0, 13)}`,
       transcript: buildImportTranscript(item, messages),

@@ -6,7 +6,7 @@ export const MESSAGE_RULES: { kind: ErrorKind; pattern: RegExp }[] = [
   // 컨텍스트 초과 — "rate"보다 먼저 검사 (일부 메시지에 'limit'이 같이 들어있음)
   { kind: 'context_overflow', pattern: /context[_ ]length|context[_ ]window|maximum context|too many tokens|prompt is too long|input is too long|context_length_exceeded|exceeds the (maximum|max) (number of )?tokens|token limit exceeded|request too large/i },
   // 쿼터/크레딧 소진·구독 사용량 한도
-  { kind: 'quota', pattern: /insufficient_quota|exceeded your current quota|quota exceeded|resource[_ ]exhausted.*quota|credit balance is too low|billing|usage limit|out of credits|(?<!rate )limit reached|you've hit your limit|monthly limit|plan limit/i },
+  { kind: 'quota', pattern: /insufficient_quota|exceeded your current quota|quota exceeded|resource[_ ]exhausted.*quota|credit balance is too low|billing|usage limit|out of credits|(?<!rate )limit reached|quota reached|upgrade your subscription|you've hit your limit|monthly limit|plan limit/i },
   // 레이트 리밋
   { kind: 'rate_limit', pattern: /rate[_ ]limit|too many requests|rate_limit_exceeded|overloaded|resource[_ ]exhausted|try again later|slow down/i },
   // 인증

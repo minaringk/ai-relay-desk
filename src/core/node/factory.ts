@@ -27,6 +27,7 @@ export function createProvider(cfg: ProviderConfig, apiKey: string | undefined, 
     case 'cli-claude':
     case 'cli-codex':
     case 'cli-gemini':
+    case 'cli-antigravity':
       return extras.createCli?.(cfg)
   }
 }

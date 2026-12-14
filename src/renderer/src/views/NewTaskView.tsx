@@ -81,6 +81,7 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
       <header className="page-head" style={{ padding: '0 0 12px', marginBottom: 16 }}>
         <h1>새 작업</h1>
       </header>
+      <OnboardingBanner />
       <div className="wizard">
         <div className="step">
           <span className="label">1. 목표</span>
@@ -176,6 +177,35 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
           </label>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** 첫 실행 안내: API 키가 없어 로그인된 CLI를 기본 체인으로 설정했음을 알림 */
+function OnboardingBanner() {
+  const [chain, setChain] = useState<string[] | null>(null)
+  useEffect(() => {
+    void api.settings.get().then((s) => {
+      const c = s.onboarding?.cliChainSuggested
+      if (c?.length && !s.onboarding?.dismissed) setChain(c)
+    })
+  }, [])
+  if (!chain) return null
+  return (
+    <div className="banner warn" style={{ maxWidth: 760, display: 'flex', gap: 10, alignItems: 'center' }}>
+      <span style={{ flex: 1 }}>
+        저장된 API 키가 없어, 이 Mac에 로그인된 CLI(구독)를 기본 폴백 체인으로 설정했습니다: <b>{chain.join(' → ')}</b>. 설정에서 바꿀 수 있습니다.
+      </span>
+      <button
+        className="btn small"
+        onClick={async () => {
+          const s = await api.settings.get()
+          await api.settings.set({ ...s, onboarding: { ...s.onboarding, dismissed: true } })
+          setChain(null)
+        }}
+      >
+        확인
+      </button>
     </div>
   )
 }

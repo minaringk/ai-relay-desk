@@ -413,13 +413,14 @@ function TakeoverDialog({ item, providers, defaultChain, onClose, onDone }: { it
   const [worker, setWorker] = useState<string[]>(defaultChain)
   const [reviewer, setReviewer] = useState<string[]>([])
   const [instruction, setInstruction] = useState('가져온 세션의 남은 일을 이어서 진행해줘.')
+  const [workdir, setWorkdir] = useState(item.project ?? '')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const go = async () => {
     setBusy(true)
     setErr('')
     try {
-      const t = await explorer.takeover({ id: item.id, flow, workerChain: worker, reviewerChain: reviewer, instruction })
+      const t = await explorer.takeover({ id: item.id, flow, workerChain: worker, reviewerChain: reviewer, instruction, workdir: workdir.trim() })
       onDone(t.id)
     } catch (e) {
       setErr(errMsg(e))
@@ -433,7 +434,10 @@ function TakeoverDialog({ item, providers, defaultChain, onClose, onDone }: { it
         <div className="muted small">
           {SOURCE_LABEL[item.source]} 세션의 대화를 새 Task로 가져옵니다. 고른 모델이 먼저 대화를 요약해 Task Ledger를 만들고, 그 다음 아래 지시대로 이어서 작업합니다. 같은 회사의 다른 모델도 고를 수 있습니다. 원본 세션 파일은 바꾸지 않습니다.
         </div>
-        {item.project && <div className="small mono">📁 {item.project}</div>}
+        <label className="small" style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+          작업 폴더 (CLI 에이전트가 파일을 고칠 수 있는 곳 · 비우면 작업 폴더 없이 읽기 전용)
+          <input className="mono" value={workdir} onChange={(e) => setWorkdir(e.target.value)} />
+        </label>
         <div className="row small">
           흐름
           <select value={flow} onChange={(e) => setFlow(e.target.value as 'relay' | 'crosscheck')}>

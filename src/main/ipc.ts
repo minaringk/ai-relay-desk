@@ -1,5 +1,10 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { FaultRule } from '../core/providers/faults'
 import { validateTaskConfig } from '../core/engine'
+import { redactSecrets } from '../core/explorer/redact'
 import { estimateCost } from '../core/pricing'
 import type { ChatMessage, RoleName, Settings, TaskConfig } from '../core/types'
 import type { EngineHost } from './engineHost'
@@ -41,9 +46,18 @@ export function registerIpc(s: Services): void {
 
   // ---------- 프로바이더 ----------
   ipcMain.handle('providers:status', () => s.status())
-  ipcMain.handle('providers:test', async (_e, providerId: string) => {
+  ipcMain.handle('providers:test', async (_e, providerId: string, model?: string) => {
     const p = s.getProvider(providerId)
     if (!p) return { ok: false, error: s.status().find((x) => x.id === providerId)?.reason ?? '사용 불가' }
+    if (p.kind === 'cli') {
+      // CLI는 모델 목록 API가 없으므로 짧은 실제 호출로 로그인·플랜까지 확인 (구독 사용량을 조금 씀)
+      const t0 = Date.now()
+      const r = await p.run({ model: model ?? 'default', messages: [{ role: 'user', content: 'Reply with exactly: OK' }] }, () => {}, AbortSignal.timeout(180_000))
+      const sec = ((Date.now() - t0) / 1000).toFixed(1)
+      return r.error
+        ? { ok: false, error: `[${r.error.kind}] ${redactSecrets(r.error.message).slice(0, 500)} (${sec}s)` }
+        : { ok: true, models: (await p.listModels()).map((m) => m.id), reply: r.text.slice(0, 80), seconds: Number(sec) }
+    }
     try {
       const models = (await p.listModels()).map((m) => m.id)
       if (models.length) {
@@ -154,4 +168,32 @@ export function registerExplorerIpc(s: Services, ex: ExplorerHost): void {
   ipcMain.handle('explorer:takeover', (_e, input: TakeoverInput) => ex.takeover(input))
   ipcMain.handle('explorer:clearCache', () => ex.clearCache().then(() => ex.status()))
   s.settingsListeners.push(() => ex.startWatch())
+}
+
+// ---------- 실제 검증용 디버그 IPC (RELAY_REAL=1 또는 스모크 모드에서만 등록) ----------
+export function registerDebugIpc(s: Services): void {
+  if (process.env['RELAY_REAL'] !== '1' && !process.env['RELAY_SMOKE']) return
+  ipcMain.handle('debug:env', () => ({
+    real: process.env['RELAY_REAL'] === '1',
+    steps: (process.env['RELAY_REAL_STEPS'] ?? 'a,b,c,d,d2,e').split(','),
+    chats: process.env['RELAY_REAL_CHATS']?.split(',')
+  }))
+  ipcMain.handle('debug:setFaults', (_e, rules: FaultRule[]) => {
+    s.faults = rules.map((r) => ({ ...r }))
+    s.invalidate()
+  })
+  ipcMain.handle('debug:faults', () => s.faults)
+  // Tester loop용 임시 프로젝트: 덧셈 버그가 있는 sum.js + 실패하는 test.js (npm 없이 node만)
+  ipcMain.handle('debug:makeTesterDir', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'relay-tester-'))
+    writeFileSync(join(dir, 'sum.js'), 'module.exports = function sum(a, b) {\n  return a - b // 버그\n}\n')
+    writeFileSync(join(dir, 'test.js'), "const sum = require('./sum')\nconst assert = require('assert')\nassert.strictEqual(sum(2, 3), 5)\nassert.strictEqual(sum(-1, 1), 0)\nconsole.log('ok')\n")
+    return dir
+  })
+  ipcMain.handle('debug:makeTempDir', () => mkdtempSync(join(tmpdir(), 'relay-takeover-')))
+  ipcMain.handle('debug:readFile', (_e, p: string) => {
+    // 임시 폴더 안의 파일만
+    if (!p.startsWith(tmpdir()) && !p.startsWith('/private' + tmpdir()) && !p.startsWith('/var/folders/')) throw new Error('임시 폴더만 읽을 수 있습니다')
+    return readFileSync(p, 'utf8')
+  })
 }

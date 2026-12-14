@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EngineHost } from './engineHost'
 import { ExplorerHost } from './explorerHost'
-import { registerExplorerIpc, registerIpc, registerTaskIpc } from './ipc'
+import { registerDebugIpc, registerExplorerIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -70,6 +70,9 @@ if (process.env['RELAY_SMOKE_DIR']) app.setPath('userData', process.env['RELAY_S
 app.whenReady().then(async () => {
   const services = new Services()
   await services.detectClis().catch((e) => console.error('[cli detect]', e))
+  // 첫 실행: API 키가 없으면 로그인된 CLI를 기본 체인으로 제안
+  if (!process.env['RELAY_SMOKE'] || process.env['RELAY_SMOKE_ONBOARDING']) services.applyFirstRunCliSuggestion()
+  registerDebugIpc(services)
   registerIpc(services)
   const engineHost = new EngineHost(services)
   registerTaskIpc(services, engineHost)

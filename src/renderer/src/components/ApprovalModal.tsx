@@ -2,13 +2,14 @@ import { ShieldQuestion } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, tasks, type ApprovalRequest } from '../api'
 
+// 조사까지 붙인 표시 이름 ("…을/를 쓰려고 합니다")
 const TOOL_LABEL: Record<string, string> = {
-  Bash: '셸 명령',
-  WebFetch: '웹 페이지 가져오기',
-  WebSearch: '웹 검색',
-  Edit: '파일 편집',
-  Write: '파일 쓰기',
-  NotebookEdit: '노트북 편집'
+  Bash: '셸 명령을',
+  WebFetch: '웹 페이지 가져오기를',
+  WebSearch: '웹 검색을',
+  Edit: '파일 편집을',
+  Write: '파일 쓰기를',
+  NotebookEdit: '노트북 편집을'
 }
 
 /** 명령·도구 사용 전 사용자 승인 (Tester loop 검증 명령 + CLI 작업자의 권한 질문) */
@@ -36,7 +37,7 @@ export function ApprovalModal() {
       <div className="modal" role="dialog" aria-modal="true">
         <div className="row" style={{ gap: 8, alignItems: 'center' }}>
           <ShieldQuestion className="ico" />
-          <strong>{isTool ? `${cur.agent ?? '작업자'}가 ${TOOL_LABEL[cur.tool ?? ''] ?? cur.tool}을(를) 쓰려고 합니다` : '검증 명령을 실행할까요?'}</strong>
+          <strong>{isTool ? `${cur.agent ?? '작업자'}가 ${TOOL_LABEL[cur.tool ?? ''] ?? `${cur.tool} 도구를`} 쓰려고 합니다` : '검증 명령을 실행할까요?'}</strong>
           {queue.length > 1 && <span className="muted small">외 {queue.length - 1}건 대기</span>}
         </div>
         <pre className="mono">{cur.tool === 'Bash' || !isTool ? `$ ${cur.command}` : cur.command}</pre>

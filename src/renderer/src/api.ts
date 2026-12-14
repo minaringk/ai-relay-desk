@@ -39,7 +39,7 @@ const bridge = (window as unknown as { api: Bridge }).api
 const call = <T,>(channel: string, ...args: unknown[]) => bridge.invoke(channel, ...args) as Promise<T>
 
 export const api = {
-  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
+  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event' | 'term:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
   settings: {
     get: () => call<Settings>('settings:get'),
     set: (s: Settings) => call<Settings>('settings:set', s)
@@ -109,7 +109,7 @@ export const tasks = {
   changes: (id: string) => call<TaskChanges>('tasks:changes', id),
   fileDiff: (id: string, file: string) => call<string>('tasks:fileDiff', id, file),
   removeWorktree: (id: string, deleteBranch: boolean) => call<Task>('tasks:removeWorktree', id, deleteBranch),
-  openFolder: (id: string, how: 'finder' | 'editor' | 'terminal' | 'orca') => call<string>('tasks:openFolder', id, how),
+  openFolder: (id: string, how: 'finder' | 'editor' | 'terminal') => call<string>('tasks:openFolder', id, how),
   /** 실행 중이면 대기열에 들어가고 지금 차례가 끝나면 이어서 보내짐. text 생략 = 대기열만 이어서 보내기 */
   send: (id: string, text?: string) => call<void>('tasks:send', id, text),
   unqueue: (id: string, index: number) => call<void>('tasks:unqueue', id, index),
@@ -177,8 +177,7 @@ export const explorer = {
   messages: (id: string) => call<{ item: ExplorerItem; messages: ExplorerMessage[]; note?: string }>('explorer:messages', id),
   gitStatus: (id: string) => call<GitStatus>('explorer:gitStatus', id),
   openOriginal: (id: string) => call<string>('explorer:openOriginal', id),
-  openFolder: (id: string, how: 'finder' | 'editor' | 'terminal' | 'orca') => call<string | void>('explorer:openFolder', id, how),
-  orcaInstalled: () => call<boolean>('explorer:orcaInstalled'),
+  openFolder: (id: string, how: 'finder' | 'editor' | 'terminal') => call<void>('explorer:openFolder', id, how),
   search: (input: { text: string; sources?: ExplorerSource[]; project?: string; limit?: number }) => call<{ hits: SearchHit[]; scanned: number; truncated: boolean; ms: number }>('explorer:search', input),
   takeover: (input: { id: string; flow: 'relay' | 'crosscheck'; workerChain: string[]; reviewerChain?: string[]; instruction: string; workdir?: string }) => call<Task>('explorer:takeover', input),
   clearCache: () => call<ExplorerStatus>('explorer:clearCache')
@@ -186,4 +185,31 @@ export const explorer = {
 
 export function errMsg(e: unknown): string {
   return (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
+// ---------- Relay 안 터미널 ----------
+export interface TermInfo {
+  id: string
+  title: string
+  cwd: string
+  command?: string
+  alive: boolean
+  exitCode?: number
+  createdAt: number
+}
+export type TermEvent =
+  | { type: 'data'; id: string; data: string }
+  | { type: 'exit'; id: string; exitCode: number }
+  | { type: 'list'; list: TermInfo[] }
+  | { type: 'open'; id: string }
+
+export const term = {
+  list: () => call<TermInfo[]>('term:list'),
+  /** 빈 셸 (명령 실행은 메인 프로세스가 정한 경우에만: 원래 도구에서 열기, 로그인 등) */
+  create: (o: { cwd?: string; title?: string; cols?: number; rows?: number }) => call<TermInfo>('term:create', o),
+  buffer: (id: string) => call<string>('term:buffer', id),
+  write: (id: string, data: string) => call<void>('term:write', id, data),
+  resize: (id: string, cols: number, rows: number) => call<void>('term:resize', id, cols, rows),
+  rename: (id: string, title: string) => call<void>('term:rename', id, title),
+  close: (id: string) => call<void>('term:close', id)
 }

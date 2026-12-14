@@ -92,5 +92,7 @@ export class EngineHost {
     const a: PermissionAnswer = answer === true ? 'allow' : answer === false ? 'deny' : answer
     this.approvals.get(id)?.(['allow', 'always', 'deny'].includes(a) ? a : 'deny')
     this.approvals.delete(id)
+    // 다른 창(또는 다른 경로)에서 답했어도 모든 창의 승인 창을 닫는다
+    this.broadcast('approval:cancel', id)
   }
 }

@@ -1,6 +1,6 @@
-import { ChevronLeft, ExternalLink, FolderOpen, GitBranch, RefreshCw, SquareTerminal, Trash2 } from 'lucide-react'
+import { ChevronLeft, FolderOpen, GitBranch, RefreshCw, SquareTerminal, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { errMsg, explorer, tasks, type DiffFile, type TaskChanges, type TaskWithRun } from '../api'
+import { errMsg, tasks, type DiffFile, type TaskChanges, type TaskWithRun } from '../api'
 
 const STATUS_LABEL: Record<DiffFile['status'], string> = { A: '추가', M: '수정', D: '삭제', '?': '새 파일' }
 
@@ -13,7 +13,6 @@ export function ChangesPanel({ task, onCount }: { task: TaskWithRun; onCount?: (
   const [diff, setDiff] = useState<string>()
   const [msg, setMsg] = useState('')
   const [confirmRemove, setConfirmRemove] = useState(false)
-  const [orca, setOrca] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -39,9 +38,6 @@ export function ChangesPanel({ task, onCount }: { task: TaskWithRun; onCount?: (
     const t = setInterval(() => void load(), 10_000)
     return () => clearInterval(t)
   }, [task.running, load])
-  useEffect(() => {
-    void explorer.orcaInstalled().then(setOrca).catch(() => setOrca(false))
-  }, [])
 
   const openFile = async (p: string) => {
     setFile(p)
@@ -52,7 +48,7 @@ export function ChangesPanel({ task, onCount }: { task: TaskWithRun; onCount?: (
       setDiff(`(diff를 읽지 못했습니다: ${errMsg(e)})`)
     }
   }
-  const open = async (how: 'finder' | 'editor' | 'terminal' | 'orca') => {
+  const open = async (how: 'finder' | 'editor' | 'terminal') => {
     setMsg('')
     try {
       const r = await tasks.openFolder(task.id, how)
@@ -101,11 +97,6 @@ export function ChangesPanel({ task, onCount }: { task: TaskWithRun; onCount?: (
           </div>
           {!(wt?.removedAt) && (
             <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
-              {orca && (
-                <button className="btn small" title="Orca에 저장소를 등록하고 이 폴더에 터미널을 엽니다" onClick={() => open('orca')}>
-                  <ExternalLink className="ico" /> Orca에서 열기
-                </button>
-              )}
               <button className="btn small ghost" title="터미널" onClick={() => open('terminal')}>
                 <SquareTerminal className="ico" />
               </button>

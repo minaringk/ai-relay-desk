@@ -315,10 +315,6 @@ function Row({ r, sel, onSelect }: { r: ExplorerRow; sel: boolean; onSelect: (r:
 }
 
 function Detail({ row, providers, defaultChain, onClose, openTask, resizer }: { row: ExplorerRow; providers: ProviderStatus[]; defaultChain: string[]; onClose: () => void; openTask: (id: string) => void; resizer?: ReactNode }) {
-  const [orcaOk, setOrcaOk] = useState(false)
-  useEffect(() => {
-    void explorer.orcaInstalled().then(setOrcaOk).catch(() => undefined)
-  }, [])
   const [msgs, setMsgs] = useState<ExplorerMessage[] | null>(null)
   const [note, setNote] = useState('')
   const [err, setErr] = useState('')
@@ -410,7 +406,7 @@ function Detail({ row, providers, defaultChain, onClose, openTask, resizer }: { 
           )}
           {(row.source === 'claude' || row.source === 'codex' || row.source === 'gemini' || row.source === 'orca') && (
             <button className="btn small" onClick={() => act(() => explorer.openOriginal(row.id))}>
-              {row.source === 'orca' ? 'Orca에서 열기' : '원래 도구에서 열기'}
+              원래 도구에서 열기
             </button>
           )}
           {hasFolder && (
@@ -424,11 +420,6 @@ function Detail({ row, providers, defaultChain, onClose, openTask, resizer }: { 
               <button className="btn small ghost" onClick={() => act(() => explorer.openFolder(row.id, 'terminal'))}>
                 터미널
               </button>
-              {row.source !== 'orca' && orcaOk && (
-                <button className="btn small ghost" title="Orca에 저장소를 등록하고 이 폴더에 터미널을 엽니다" onClick={() => act(() => explorer.openFolder(row.id, 'orca'))}>
-                  Orca에서 열기
-                </button>
-              )}
             </>
           )}
         </div>

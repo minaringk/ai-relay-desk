@@ -2,7 +2,7 @@ import { LogIn, Plus, Trash2, UserPlus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { PriceTable } from '@core/pricing'
 import type { CommandPolicy, ProviderConfig, ProviderType, Settings } from '@core/types'
-import { api, type ProviderStatus } from '../api'
+import { api, cliTool, errMsg, type ProviderStatus } from '../api'
 import { ChainEditor } from '../components/ChainEditor'
 import { EXPLORER_SOURCES, SOURCE_LABEL } from '@core/explorer/types'
 import { explorer, type ExplorerStatus } from '../api'
@@ -102,6 +102,8 @@ export function SettingsView({ providers, refresh }: Props) {
           이 시스템에서 safeStorage 암호화를 쓸 수 없어 API 키를 저장할 수 없습니다. (평문 저장은 지원하지 않습니다)
         </div>
       )}
+
+      <CliSection />
 
       <section>
         <h2>화면</h2>
@@ -533,5 +535,51 @@ function CommandPolicyField({ cfg, onPatch }: { cfg: ProviderConfig; onPatch: (p
         </label>
       )}
     </div>
+  )
+}
+
+/** relay CLI: 터미널·스크립트·다른 에이전트가 앱을 조작 */
+function CliSection() {
+  const [st, setSt] = useState<Awaited<ReturnType<typeof cliTool.status>>>()
+  const [msg, setMsg] = useState('')
+  useEffect(() => {
+    void cliTool.status().then(setSt)
+  }, [])
+  return (
+    <section>
+      <h2>relay CLI</h2>
+      <p className="muted small">터미널·스크립트·다른 에이전트가 앱을 조작합니다: 작업 만들기·보내기·기다리기, 터미널 읽기·입력·기다리기, 오케스트레이션 시작. 이 맥 안에서만 열리는 소켓과 앱을 켤 때마다 바뀌는 토큰으로 접속합니다. 앱에 들어 있는 실행기를 쓰므로 Node를 따로 설치할 필요가 없습니다.</p>
+      {st && (
+        <div className="row small" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <span className="mono">{st.path}</span>
+          <span className={st.installed ? '' : 'muted'} style={st.installed ? { color: 'var(--ok)' } : undefined}>
+            {st.installed ? (st.ours ? '설치됨' : '다른 프로그램이 있음') : '설치 안 됨'}
+          </span>
+          <button
+            className="btn small"
+            disabled={st.installed && !st.ours}
+            onClick={async () => {
+              try {
+                await cliTool.install()
+                setMsg('설치했습니다. 새 터미널에서 relay --help')
+                setSt(await cliTool.status())
+              } catch (e) {
+                setMsg(errMsg(e))
+              }
+            }}
+          >
+            {st.installed && st.ours ? '다시 설치 (앱 위치가 바뀌었을 때)' : '설치'}
+          </button>
+          {!st.onPath && <span className="warn-text">~/.local/bin이 PATH에 없습니다 — 셸 설정에 추가하세요.</span>}
+        </div>
+      )}
+      {msg && <div className="small muted">{msg}</div>}
+      <pre className="mono small cli-example">{`relay new "README 오타 고쳐줘" --dir ~/work/app --worktree --wait
+relay tasks
+relay send <id> "테스트도 추가해줘" --wait
+relay term new --dir ~/work/app --cmd "npm run dev"
+relay term wait t1 --idle 3000 && relay term read t1 --lines 30
+relay agent-context   # 에이전트용 명령 설명(JSON)`}</pre>
+    </section>
   )
 }

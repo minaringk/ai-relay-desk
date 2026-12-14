@@ -6,7 +6,8 @@ import { EngineHost } from './engineHost'
 import { ExplorerHost } from './explorerHost'
 import { Projects } from './projects'
 import { Automations } from './automations'
-import { registerAutomationIpc, registerPortsIpc, registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
+import { CliServer } from './cliServer'
+import { registerAutomationIpc, registerCliIpc, registerPortsIpc, registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -102,7 +103,7 @@ app.whenReady().then(async () => {
   const engineHost = new EngineHost(services)
   app.on('will-quit', () => services.permissions.close())
   registerTaskIpc(services, engineHost)
-  registerOrchIpc(services, engineHost)
+  const orchReg = registerOrchIpc(services, engineHost)
   const projects = new Projects(services, engineHost)
   services.projects = projects
   registerProjectIpc(projects)
@@ -118,6 +119,13 @@ app.whenReady().then(async () => {
   registerPortsIpc(terms, engineHost)
   app.on('will-quit', () => terms.dispose())
   registerExplorerIpc(services, explorer)
+  // relay CLI: 이 맥 안에서만 열리는 소켓 + 토큰
+  const cli = new CliServer(services, engineHost, { pty: terms, orch: orchReg.orchestrator, projects, automations, version: app.getVersion() })
+  cli.orchCreate = orchReg.create
+  terms.extraEnv = { RELAY_CLI_CONFIG: cli.configPath }
+  void cli.start().catch((e) => console.error('[relay cli]', e))
+  app.on('will-quit', () => cli.stop())
+  registerCliIpc(cli)
   // 탐색기 인덱스는 시작 직후 백그라운드에서 증분 갱신 → 이후 폴더 감시
   if (!process.env['RELAY_SMOKE_NO_EXPLORER'])
     setTimeout(() => void explorer.refresh().finally(() => explorer.startWatch()), process.env['RELAY_SMOKE'] ? 0 : 1500)

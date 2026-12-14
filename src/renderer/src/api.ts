@@ -290,3 +290,9 @@ export const automations = {
 import type { ListenPort } from '@core/ports'
 export type { ListenPort }
 export const ports = { list: () => call<ListenPort[]>('ports:list') }
+
+// ---------- relay CLI ----------
+export const cliTool = {
+  status: () => call<{ installed: boolean; path: string; onPath: boolean; config: string; ours: boolean }>('cli:status'),
+  install: () => call<string>('cli:install')
+}

@@ -453,8 +453,9 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .term-tab .x:hover { background: var(--bg-hover); color: var(--danger); }
 .term-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--code-bg); }
 .term-meta { padding: 4px 12px; border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
-.term-host { flex: 1; min-height: 0; padding: 6px 0 0 10px; }
-.term-host .xterm { height: 100%; }
+.term-host { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+/* 터미널 내용이 칸 크기를 밀지 않도록 절대 위치 (크기가 오가며 셸이 계속 다시 그리는 문제 방지) */
+.term-host .xterm { position: absolute; inset: 6px 0 0 10px; }
 .term-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; padding: 20px; color: var(--muted); }
 .nav-count { margin-left: auto; font-size: 10px; color: var(--muted); }
 
@@ -580,3 +581,4 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 5
 .board-msg .from { font-family: var(--mono); font-size: 10.5px; padding: 0 5px; border: 1px solid var(--border); border-radius: 3px; margin-right: 4px; color: var(--muted); }
 .board-msg .from.human { color: var(--accent-text, var(--accent)); border-color: var(--accent); }
 .memo-box { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px; background: var(--bg-elev); }
+.cli-example { background: var(--code-bg); padding: 8px 10px; border-radius: 6px; overflow-x: auto; white-space: pre; }

@@ -69,6 +69,12 @@
     },
     "asarUnpack": [
       "node_modules/node-pty/**"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/relay-cli.cjs",
+        "to": "relay-cli.cjs"
+      }
     ]
   }
 }

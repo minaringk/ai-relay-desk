@@ -132,7 +132,13 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
               const idx = task.active[r] ?? 0
               const c = modelColor(ref, providers)
               return (
-                <span key={i} className={`chip ${i === idx ? 'active' : ''} ${i < idx ? 'spent' : ''}`} style={i === idx ? { background: c } : { borderColor: c }}>
+                <span
+                  key={i}
+                  className={`chip ${i === idx ? 'active' : ''} ${i < idx ? 'spent' : ''} ${i > idx ? 'standby' : ''}`}
+                  style={i === idx ? { background: c } : { borderColor: c }}
+                  title={i === idx ? '지금 답하는 모델' : i < idx ? '이미 넘겨준 모델' : '지금 모델이 한도·오류로 막히거나 인계를 누르면 이어받습니다'}
+                >
+                  {i > idx && <span className="tag">폴백{task.config.roles[r]!.chain.length - idx > 2 ? ` ${i - idx}` : ''}</span>}
                   {modelLabel(ref)}
                 </span>
               )

@@ -11,11 +11,16 @@ import { api, tasks, type ProviderStatus } from '../api'
 import { ChainEditor } from '../components/ChainEditor'
 import { ModelSelect } from '../components/ModelSelect'
 
+/** 목표가 "여러 모델의 답을 나란히" 원하는 것처럼 보이는지 (Relay·Cross-check·Tester는 한 번에 한 모델만 답함) */
+export function wantsManyAnswers(goal: string): boolean {
+  return /각자|각각|저마다|모델별|모델마다|(셋|넷|둘|모두|다들)[이가은]?\s*(다|의|생각|의견)|여러\s*모델|의견을?\s*(모아|비교)|compare (models|answers)|each (model|of you)/i.test(goal)
+}
+
 const FLOWS: { id: FlowType; name: string; desc: string }[] = [
-  { id: 'relay', name: 'Relay', desc: 'Worker 1명 + 폴백 체인. 쿼터/레이트/컨텍스트 초과 시 자동 인계' },
+  { id: 'relay', name: 'Relay', desc: '한 번에 한 모델이 답함. 쿼터/레이트/컨텍스트 초과로 막히면 다음 모델이 이어받음' },
   { id: 'crosscheck', name: 'Cross-check', desc: 'Worker 작성 → Reviewer(아무 모델, 같은 모델도 가능) 리뷰 → 수정, PASS까지 최대 K회' },
   { id: 'tester', name: 'Tester loop', desc: '작업 폴더에서 검증 명령 실행, 실패 로그로 반복 수정' },
-  { id: 'panel', name: 'Panel', desc: '같은 질문을 N개 모델에 병렬 → Judge가 근거 기반 통합' }
+  { id: 'panel', name: 'Panel', desc: '같은 질문에 여러 모델이 각자 답함 → Judge가 비교·통합' }
 ]
 
 const ROLE_LABEL: Record<RoleName, string> = { worker: 'Worker', reviewer: 'Reviewer', tester: 'Tester (선택)', judge: 'Judge' }
@@ -108,6 +113,26 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
               </button>
             ))}
           </div>
+          {flow !== 'panel' && wantsManyAnswers(goal) && (
+            <div className="hint-box">
+              <Users className="ico" />
+              <span>
+                {FLOWS.find((f) => f.id === flow)?.name}는 한 번에 한 모델만 답합니다. 여러 모델의 답을 각각 받으려면 <strong>Panel</strong>을 쓰세요.
+              </span>
+              <button
+                className="btn small primary"
+                onClick={() => {
+                  // 지금 Worker 체인의 모델들을 그대로 패널로
+                  const models = chains.worker.filter(Boolean)
+                  if (models.length >= 2 && panelModels.every((m) => !m)) setPanelModels(models)
+                  if (!chains.judge.length && models[0]) setChains((c) => ({ ...c, judge: [models[0]] }))
+                  setFlow('panel')
+                }}
+              >
+                Panel로 바꾸기
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="step">

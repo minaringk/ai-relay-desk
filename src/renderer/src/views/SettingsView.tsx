@@ -1,0 +1,258 @@
+import { useEffect, useState } from 'react'
+import type { PriceTable } from '@core/pricing'
+import type { ProviderConfig, ProviderType, Settings } from '@core/types'
+import { api, type ProviderStatus } from '../api'
+import { ChainEditor } from '../components/ChainEditor'
+
+interface Props {
+  providers: ProviderStatus[]
+  refresh: () => Promise<void>
+}
+
+const TYPE_LABEL: Record<ProviderType, string> = {
+  anthropic: 'Anthropic API',
+  openai: 'OpenAI API',
+  gemini: 'Gemini API',
+  'openai-compat': 'OpenAI 호환',
+  'cli-claude': 'CLI · claude -p',
+  'cli-codex': 'CLI · codex exec',
+  'cli-gemini': 'CLI · gemini -p',
+  mock: 'Mock'
+}
+
+export function SettingsView({ providers, refresh }: Props) {
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [prices, setPrices] = useState('')
+  const [priceMsg, setPriceMsg] = useState('')
+  const [encOk, setEncOk] = useState(true)
+  const [saved, setSaved] = useState('')
+
+  useEffect(() => {
+    void api.settings.get().then(setSettings)
+    void api.prices.get().then((p) => setPrices(JSON.stringify(p, null, 2)))
+    void api.secrets.available().then(setEncOk)
+  }, [])
+
+  if (!settings) return <div className="pad">불러오는 중…</div>
+
+  const save = async (next: Settings) => {
+    setSettings(await api.settings.set(next))
+    await refresh()
+    setSaved('저장됨')
+    setTimeout(() => setSaved(''), 1500)
+  }
+  const updateProvider = (id: string, patch: Partial<ProviderConfig>) =>
+    save({ ...settings, providers: settings.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)) })
+
+  const addCompat = () => {
+    const n = settings.providers.filter((p) => p.type === 'openai-compat').length + 1
+    const id = `compat${n}`
+    void save({
+      ...settings,
+      providers: [...settings.providers, { id, type: 'openai-compat', label: `OpenAI 호환 ${n}`, enabled: true, baseUrl: 'http://localhost:8000/v1', models: [] }]
+    })
+  }
+  const removeProvider = (id: string) => save({ ...settings, providers: settings.providers.filter((p) => p.id !== id) })
+
+  const savePrices = async () => {
+    try {
+      await api.prices.set(JSON.parse(prices) as PriceTable)
+      setPriceMsg('가격표 저장됨')
+    } catch (e) {
+      setPriceMsg('저장 실패: ' + (e instanceof Error ? e.message : String(e)))
+    }
+  }
+
+  return (
+    <div className="pad scroll settings">
+      <header className="page-head">
+        <h1>설정</h1>
+        <span className="muted">{saved}</span>
+      </header>
+      {!encOk && (
+        <div className="banner danger">
+          이 시스템에서 safeStorage 암호화를 쓸 수 없어 API 키를 저장할 수 없습니다. (평문 저장은 지원하지 않습니다)
+        </div>
+      )}
+
+      <section>
+        <h2>프로바이더</h2>
+        <p className="muted small">
+          API 키는 macOS Keychain 기반 safeStorage로 암호화되어 저장되며, 화면으로 다시 표시되지 않습니다. CLI 프로바이더는 각 CLI의 로그인(구독)을 그대로 사용합니다.
+        </p>
+        <div className="provider-grid">
+          {settings.providers.map((cfg) => (
+            <ProviderCard
+              key={cfg.id}
+              cfg={cfg}
+              status={providers.find((p) => p.id === cfg.id)}
+              onPatch={(patch) => updateProvider(cfg.id, patch)}
+              onRemove={cfg.type === 'openai-compat' && !['openrouter', 'ollama', 'lmstudio'].includes(cfg.id) ? () => removeProvider(cfg.id) : undefined}
+              refresh={refresh}
+            />
+          ))}
+        </div>
+        <button className="btn" onClick={addCompat}>
+          + OpenAI 호환 서버 추가 (vLLM 등)
+        </button>
+      </section>
+
+      <section>
+        <h2>기본 폴백 체인</h2>
+        <p className="muted small">새 작업의 Worker 체인 기본값. 앞 모델이 쿼터/레이트/컨텍스트 초과로 멈추면 다음 모델이 이어받습니다.</p>
+        <ChainEditor providers={providers} chain={settings.defaultChain} onChange={(defaultChain) => save({ ...settings, defaultChain })} />
+      </section>
+
+      <section>
+        <h2>예산 상한</h2>
+        <div className="form-grid">
+          <label>
+            작업당 최대 토큰 (0=무제한, 도달 시 작업 중지)
+            <input type="number" min={0} value={settings.budget.taskMaxTokens} onChange={(e) => save({ ...settings, budget: { ...settings.budget, taskMaxTokens: Number(e.target.value) } })} />
+          </label>
+          <label>
+            작업당 최대 비용 USD (0=무제한, 도달 시 작업 중지)
+            <input type="number" min={0} step={0.1} value={settings.budget.taskMaxUsd} onChange={(e) => save({ ...settings, budget: { ...settings.budget, taskMaxUsd: Number(e.target.value) } })} />
+          </label>
+          <label>
+            작업 내 모델 1개당 최대 토큰 (0=무제한, 도달 시 다음 모델로 인계)
+            <input type="number" min={0} value={settings.budget.perModelMaxTokens} onChange={(e) => save({ ...settings, budget: { ...settings.budget, perModelMaxTokens: Number(e.target.value) } })} />
+          </label>
+        </div>
+      </section>
+
+      <section>
+        <h2>실행</h2>
+        <div className="form-grid">
+          <label className="check">
+            <input type="checkbox" checked={settings.autoApproveCommands} onChange={(e) => save({ ...settings, autoApproveCommands: e.target.checked })} />
+            검증 명령을 묻지 않고 자동 실행 (작업 폴더 안에서만 실행됨)
+          </label>
+          <label>
+            인계 시 넘길 최근 메시지 수
+            <input type="number" min={1} max={50} value={settings.handoffRecentMessages} onChange={(e) => save({ ...settings, handoffRecentMessages: Number(e.target.value) })} />
+          </label>
+          <label>
+            레이트 리밋 재시도 횟수 (이후 인계)
+            <input type="number" min={0} max={10} value={settings.rateLimitRetries} onChange={(e) => save({ ...settings, rateLimitRetries: Number(e.target.value) })} />
+          </label>
+        </div>
+      </section>
+
+      <section>
+        <h2>가격표 (USD / 1M 토큰)</h2>
+        <p className="muted small">키: "providerId:model", "model", 또는 와일드카드("claude-opus*"). 기본값은 추정치이므로 실제 요금에 맞게 수정하세요.</p>
+        <textarea className="mono" rows={14} value={prices} onChange={(e) => setPrices(e.target.value)} />
+        <div className="row">
+          <button className="btn" onClick={savePrices}>
+            가격표 저장
+          </button>
+          <span className="muted small">{priceMsg}</span>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function ProviderCard({
+  cfg,
+  status,
+  onPatch,
+  onRemove,
+  refresh
+}: {
+  cfg: ProviderConfig
+  status?: ProviderStatus
+  onPatch: (p: Partial<ProviderConfig>) => void
+  onRemove?: () => void
+  refresh: () => Promise<void>
+}) {
+  const [key, setKey] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [modelsText, setModelsText] = useState((cfg.models ?? []).join(', '))
+  useEffect(() => setModelsText((cfg.models ?? []).join(', ')), [cfg.models])
+
+  const saveKey = async () => {
+    try {
+      await api.secrets.set(cfg.id, key)
+      setKey('')
+      setMsg('키 저장됨 (암호화)')
+      await refresh()
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+  const delKey = async () => {
+    await api.secrets.delete(cfg.id)
+    setMsg('키 삭제됨')
+    await refresh()
+  }
+  const test = async () => {
+    setBusy(true)
+    setMsg('연결 테스트 중…')
+    const r = await api.providers.test(cfg.id)
+    setBusy(false)
+    setMsg(r.ok ? `연결 성공 · 모델 ${r.models?.length ?? 0}개` : `실패: ${r.error}`)
+    await refresh()
+  }
+
+  return (
+    <div className={`card provider ${status?.available ? '' : 'unavailable'}`}>
+      <div className="row between">
+        <div>
+          <strong>{cfg.label}</strong> <span className="tag">{TYPE_LABEL[cfg.type]}</span>
+        </div>
+        <label className="switch">
+          <input type="checkbox" checked={cfg.enabled} onChange={(e) => onPatch({ enabled: e.target.checked })} />
+          사용
+        </label>
+      </div>
+      <div className={`status ${status?.available ? 'ok' : 'bad'}`}>{status?.available ? '● 사용 가능' : `○ ${status?.reason ?? '확인 중'}`}</div>
+      {status?.needsKey !== 'none' && (
+        <div className="row">
+          <input
+            type="password"
+            autoComplete="off"
+            placeholder={status?.hasKey ? '•••••••• (저장됨) — 새 키로 교체' : status?.needsKey === 'optional' ? 'API 키 (선택)' : 'API 키'}
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+          />
+          <button className="btn" disabled={!key} onClick={saveKey}>
+            저장
+          </button>
+          {status?.hasKey && (
+            <button className="btn ghost" onClick={delKey}>
+              삭제
+            </button>
+          )}
+        </div>
+      )}
+      {(cfg.type === 'openai-compat' || cfg.baseUrl) && (
+        <label className="small">
+          Base URL
+          <input defaultValue={cfg.baseUrl} onBlur={(e) => e.target.value !== cfg.baseUrl && onPatch({ baseUrl: e.target.value.trim() })} />
+        </label>
+      )}
+      <label className="small">
+        모델 (쉼표 구분 · 연결 테스트 시 자동 갱신)
+        <input
+          value={modelsText}
+          onChange={(e) => setModelsText(e.target.value)}
+          onBlur={() => onPatch({ models: modelsText.split(',').map((s) => s.trim()).filter(Boolean) })}
+        />
+      </label>
+      <div className="row">
+        <button className="btn" disabled={busy || !status?.available} onClick={test}>
+          연결 테스트
+        </button>
+        {onRemove && (
+          <button className="btn ghost" onClick={onRemove}>
+            제거
+          </button>
+        )}
+        <span className="muted small">{msg}</span>
+      </div>
+    </div>
+  )
+}

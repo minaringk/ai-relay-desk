@@ -1,0 +1,47 @@
+import type { ProviderConfig, ProviderType, Settings } from './types'
+
+export const BRAND: Record<ProviderType, string> = {
+  anthropic: 'Anthropic',
+  'cli-claude': 'Anthropic',
+  openai: 'OpenAI',
+  'cli-codex': 'OpenAI',
+  gemini: 'Google',
+  'cli-gemini': 'Google',
+  'openai-compat': '호환',
+  mock: 'Mock'
+}
+
+/** API 키가 필요한 타입 (openai-compat은 선택) */
+export const NEEDS_KEY: Record<ProviderType, 'required' | 'optional' | 'none'> = {
+  anthropic: 'required',
+  openai: 'required',
+  gemini: 'required',
+  'openai-compat': 'optional',
+  'cli-claude': 'none',
+  'cli-codex': 'none',
+  'cli-gemini': 'none',
+  mock: 'none'
+}
+
+export const DEFAULT_PROVIDERS: ProviderConfig[] = [
+  { id: 'anthropic', type: 'anthropic', label: 'Anthropic', enabled: true, models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1'] },
+  { id: 'openai', type: 'openai', label: 'OpenAI', enabled: true, models: ['gpt-5', 'gpt-5-mini'] },
+  { id: 'gemini', type: 'gemini', label: 'Google Gemini', enabled: true, models: ['gemini-2.5-pro', 'gemini-2.5-flash'] },
+  { id: 'openrouter', type: 'openai-compat', label: 'OpenRouter', enabled: false, baseUrl: 'https://openrouter.ai/api/v1', models: [] },
+  { id: 'ollama', type: 'openai-compat', label: 'Ollama (로컬)', enabled: false, baseUrl: 'http://localhost:11434/v1', models: [] },
+  { id: 'lmstudio', type: 'openai-compat', label: 'LM Studio (로컬)', enabled: false, baseUrl: 'http://localhost:1234/v1', models: [] },
+  { id: 'claude-cli', type: 'cli-claude', label: 'Claude Code CLI', enabled: true, models: ['default', 'opus', 'sonnet', 'haiku'] },
+  { id: 'codex-cli', type: 'cli-codex', label: 'Codex CLI', enabled: true, models: ['default'] },
+  { id: 'gemini-cli', type: 'cli-gemini', label: 'Gemini CLI', enabled: true, models: ['default', 'gemini-2.5-pro', 'gemini-2.5-flash'] },
+  { id: 'mock', type: 'mock', label: 'Mock (키 없이 테스트)', enabled: true, models: ['mock-a', 'mock-b'] },
+  { id: 'mock-quota', type: 'mock', label: 'Mock (2번째 호출에 쿼터 소진)', enabled: true, models: ['mock-q'], mockFailAt: [{ call: 2, kind: 'quota' }] }
+]
+
+export const DEFAULT_SETTINGS: Settings = {
+  providers: DEFAULT_PROVIDERS,
+  budget: { taskMaxTokens: 0, taskMaxUsd: 0, perModelMaxTokens: 0 },
+  defaultChain: ['mock-quota:mock-q', 'mock:mock-a'],
+  autoApproveCommands: false,
+  handoffRecentMessages: 8,
+  rateLimitRetries: 2
+}

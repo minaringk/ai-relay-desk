@@ -1,5 +1,8 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, shell } from 'electron'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { registerIpc } from './ipc'
+import { Services } from './services'
 
 function createWindow(): void {
   const win = new BrowserWindow({
@@ -38,9 +41,11 @@ function runSmoke(win: BrowserWindow): void {
   win.webContents.once('did-finish-load', async () => {
     await new Promise((r) => setTimeout(r, 1500))
     try {
-      const result = await win.webContents.executeJavaScript(
-        `(async () => ({ text: document.body.innerText.slice(0, 400), hasApi: typeof window.api === 'object', hasRequire: typeof require !== 'undefined', ping: await window.api.ping() }))()`
-      )
+      // RELAY_SMOKE_JS: 렌더러에서 실행할 스크립트 파일(Promise를 반환하는 식). 없으면 기본 점검.
+      const script = process.env['RELAY_SMOKE_JS']
+        ? readFileSync(process.env['RELAY_SMOKE_JS'], 'utf8')
+        : `(async () => ({ text: document.body.innerText.slice(0, 400), hasApi: typeof window.api === 'object', hasRequire: typeof require !== 'undefined', ping: await window.api.ping() }))()`
+      const result = await win.webContents.executeJavaScript(script)
       console.log('SMOKE_RESULT ' + JSON.stringify(result))
     } catch (e) {
       console.log('SMOKE_ERROR ' + String(e))
@@ -49,8 +54,12 @@ function runSmoke(win: BrowserWindow): void {
   })
 }
 
+// 스모크 테스트는 실제 사용자 데이터와 분리된 폴더 사용
+if (process.env['RELAY_SMOKE_DIR']) app.setPath('userData', process.env['RELAY_SMOKE_DIR'])
+
 app.whenReady().then(() => {
-  ipcMain.handle('app:ping', () => 'pong')
+  const services = new Services()
+  registerIpc(services)
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

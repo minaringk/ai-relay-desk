@@ -199,8 +199,40 @@ export interface DiffFile {
   binary?: boolean
 }
 
+/** 오케스트레이션: 큰 목표를 하위 작업으로 나눠 워크트리별로 병렬 실행하고 통합 브랜치에 합친다 */
+export type SubtaskStatus = 'waiting' | 'running' | 'merging' | 'merged' | 'failed' | 'conflict' | 'skipped'
+export interface OrchSubtask {
+  key: string
+  title: string
+  instructions: string
+  /** 먼저 합쳐져야 하는 하위 작업 key */
+  dependsOn: string[]
+  status: SubtaskStatus
+  /** 실행 중·끝난 하위 Task id */
+  taskId?: string
+  note?: string
+}
+export type OrchPhase = 'planning' | 'review' | 'running' | 'gate' | 'done' | 'stopped'
+export interface OrchState {
+  phase: OrchPhase
+  /** 하위 작업을 맡을 모델 체인 (폴백 포함) */
+  workerChain: string[]
+  maxParallel: number
+  /** 하위 작업마다 돌릴 검증 명령 (있으면 Tester loop로 실행) */
+  verifyCommand?: string
+  subtasks: OrchSubtask[]
+  /** 계획을 읽지 못했을 때 이유 */
+  planError?: string
+  /** 사람이 결정해야 하는 것 (계획 승인, 충돌, 실패, 최종 확인) */
+  gate?: { kind: 'plan' | 'conflict' | 'failed' | 'final'; subKey?: string; message: string }
+}
+
 export interface Task {
   id: string
+  /** 오케스트레이션의 하위 작업이면 부모 Task id */
+  parentId?: string
+  /** 오케스트레이션 부모 작업의 상태 */
+  orch?: OrchState
   title: string
   goal: string
   workdir?: string

@@ -2,6 +2,8 @@ import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { commitAll, createTaskWorktree, fileDiff, listChanges, mergeIntoTarget, pushBranch, removeTaskWorktree, repoInfo, sourceStatus } from '../core/node/worktree'
 import { detectBinary } from '../core/node/detect'
+import { Orchestrator } from '../core/orchestrator'
+import { nodeOrchDeps } from '../core/node/orchDeps'
 import { execFile } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -251,6 +253,8 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
   ipcMain.handle('tasks:stop', (_e, id: string) => engine.stop(id))
   ipcMain.handle('tasks:handoff', (_e, id: string, role: RoleName = 'worker') => engine.requestHandoff(id, role))
   ipcMain.handle('tasks:delete', (_e, id: string) => {
+    // 오케스트레이션 부모면 실행 중인 하위 작업도 멈춘다 (하위 작업 기록은 남김)
+    for (const s of store.getTask(id)?.orch?.subtasks ?? []) if (s.taskId && engine.isRunning(s.taskId)) engine.stop(s.taskId)
     engine.clearQueue(id)
     engine.stop(id)
     store.deleteTask(id)
@@ -367,4 +371,52 @@ export function registerTermIpc(t: PtyHost, s: Services, host: EngineHost): void
   ipcMain.handle('term:resize', (_e, id: string, cols: number, rows: number) => t.resize(String(id), Number(cols), Number(rows)))
   ipcMain.handle('term:rename', (_e, id: string, title: string) => t.rename(String(id), String(title)))
   ipcMain.handle('term:close', (_e, id: string) => t.close(String(id)))
+}
+
+// ---------- 오케스트레이션 ----------
+export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
+  const { engine, store } = host
+  const root = join(s.dataDir, 'worktrees')
+  const o = new Orchestrator(nodeOrchDeps(engine, store, root))
+  // 앱을 다시 켰을 때 중단된 오케스트레이션 정리
+  o.recover(store.listTasks().filter((t) => t.orch).map((t) => t.id))
+
+  ipcMain.handle('orch:create', async (_e, input: { title?: string; goal: string; workdir: string; plannerChain: string[]; workerChain: string[]; maxParallel?: number; verifyCommand?: string }) => {
+    const goal = String(input?.goal ?? '').trim()
+    if (!goal) throw new Error('목표를 입력하세요.')
+    const planner = (input.plannerChain ?? []).filter(Boolean)
+    const workers = (input.workerChain ?? []).filter(Boolean)
+    if (!planner.length) throw new Error('계획 모델을 고르세요.')
+    if (!workers.length) throw new Error('하위 작업 모델을 고르세요.')
+    if (!input.workdir || !(await repoInfo(input.workdir))) throw new Error('오케스트레이션에는 git 저장소 작업 폴더가 필요합니다.')
+    const title = String(input.title ?? '').trim() || goal.split('\n')[0].slice(0, 60)
+    // 통합 브랜치: 하위 작업들이 여기로 합쳐지고, 마지막에 사람이 원본에 합친다
+    const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root, id: crypto.randomUUID(), title: `orch ${title}` })
+    const t = engine.createTask({
+      title,
+      goal,
+      workdir,
+      worktree: info,
+      config: { flow: 'relay', roles: { worker: { chain: planner } } },
+      orch: { phase: 'planning', workerChain: workers, maxParallel: Math.max(1, Math.min(6, Math.floor(input.maxParallel ?? 3))), verifyCommand: input.verifyCommand?.trim() || undefined, subtasks: [] }
+    })
+    void o.plan(t.id).catch((err) => console.error('[orch]', err))
+    return t
+  })
+  ipcMain.handle('orch:replan', (_e, id: string) => {
+    void o.plan(String(id)).catch((err) => console.error('[orch]', err))
+  })
+  ipcMain.handle('orch:approve', (_e, id: string, subtasks: { key: string; title: string; instructions: string; dependsOn: string[] }[]) => o.approve(String(id), Array.isArray(subtasks) ? subtasks : []))
+  ipcMain.handle('orch:resolve', (_e, id: string, key: string, action: 'retry' | 'skip' | 'resolved') => {
+    if (!['retry', 'skip', 'resolved'].includes(action)) throw new Error('잘못된 동작')
+    return o.resolve(String(id), String(key), action)
+  })
+  ipcMain.handle('orch:stop', (_e, id: string) => o.stop(String(id)))
+  ipcMain.handle('orch:resume', (_e, id: string) => {
+    const t = store.getTask(String(id))
+    if (!t?.orch || t.orch.phase !== 'stopped') return
+    engine.patchTask(t.id, { orch: { ...t.orch, phase: 'running' } })
+    return o.schedule(t.id)
+  })
+  return o
 }

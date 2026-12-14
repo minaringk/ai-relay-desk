@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EngineHost } from './engineHost'
 import { ExplorerHost } from './explorerHost'
-import { registerDebugIpc, registerExplorerIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
+import { registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -100,6 +100,7 @@ app.whenReady().then(async () => {
   const engineHost = new EngineHost(services)
   app.on('will-quit', () => services.permissions.close())
   registerTaskIpc(services, engineHost)
+  registerOrchIpc(services, engineHost)
   const explorer = new ExplorerHost(services, engineHost)
   const terms = new PtyHost()
   explorer.pty = terms

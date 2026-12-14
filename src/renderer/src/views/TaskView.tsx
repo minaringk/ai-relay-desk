@@ -6,13 +6,14 @@ import { api, tasks, type EngineEvent, type ProviderStatus, type TaskWithRun, ty
 import { Markdown } from '../components/Markdown'
 import { Resizer, useStoredSize } from '../components/Resizer'
 import { ChangesPanel } from '../components/ChangesPanel'
+import { OrchPanel } from '../components/OrchPanel'
 import { enterToSend, fmtTokens, modelColor, modelLabel } from '../util'
 
 const FLOW_LABEL = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester loop', panel: 'Panel' }
 const STATUS_LABEL = { idle: '대기', running: '실행 중', done: '완료', error: '오류', stopped: '중지됨' }
 const ROLE_LABEL: Record<RoleName, string> = { worker: 'WORKER', reviewer: 'REVIEWER', tester: 'TESTER', judge: 'JUDGE' }
 
-export function TaskView({ taskId, providers, onDeleted }: { taskId: string; providers: ProviderStatus[]; onDeleted: () => void }) {
+export function TaskView({ taskId, providers, onDeleted, openTask }: { taskId: string; providers: ProviderStatus[]; onDeleted: () => void; openTask: (id: string) => void }) {
   const [task, setTask] = useState<TaskWithRun | null>(null)
   const [items, setItems] = useState<TimelineItem[]>([])
   const [usage, setUsage] = useState<{ rows: UsageRow[]; cost: number }>({ rows: [], cost: 0 })
@@ -94,10 +95,15 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
   return (
     <div className="task-view">
       <header className="page-head" style={{ flexWrap: 'wrap', rowGap: 6 }}>
+        {task.parentId && (
+          <button className="btn small ghost" title="오케스트레이션 상위 작업으로" onClick={() => openTask(task.parentId!)}>
+            ↑ 상위 작업
+          </button>
+        )}
         <h1 style={{ maxWidth: 380, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={task.title}>
           {task.title}
         </h1>
-        <span className="tag">{FLOW_LABEL[task.config.flow]}</span>
+        <span className="tag">{task.orch ? 'Orchestrate' : FLOW_LABEL[task.config.flow]}</span>
         <span className={`status-pill ${task.status}`}>{STATUS_LABEL[task.status]}</span>
         <span className="muted small" title={usage.rows.map((u) => `${u.model}: in ${u.input} / out ${u.output}`).join('\n')}>
           {fmtTokens(usage.rows.reduce((s, u) => s + u.input + u.output, 0))} 토큰 · ${usage.cost.toFixed(4)}
@@ -163,6 +169,7 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
       </header>
       <div className="task-body" style={{ gridTemplateColumns: `minmax(0, 1fr) ${ledgerW}px` }}>
         <div className="task-main">
+          {task.orch && <OrchPanel task={task} openTask={openTask} showChanges={() => setPanel('changes')} />}
           <div
             className="timeline scroll"
             onScroll={(e) => {
@@ -200,7 +207,7 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
               ))}
             </div>
           )}
-          <div className="composer">
+          {!task.orch && <div className="composer">
             <Resizer axis="y" edge="top" invert value={composerH} onChange={setComposerH} onReset={resetComposerH} />
             <textarea
               style={{ height: composerH }}
@@ -212,7 +219,7 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
             <button className="btn primary" disabled={!input.trim()} onClick={send} title={running ? '대기열에 넣고 지금 차례가 끝나면 보냅니다' : undefined}>
               {running ? '미리 보내기' : '전송'}
             </button>
-          </div>
+          </div>}
         </div>
         <aside className="ledger-panel">
           <Resizer axis="x" edge="left" invert value={ledgerW} onChange={setLedgerW} onReset={resetLedgerW} />

@@ -234,3 +234,14 @@ export const term = {
   /** 저장소에서 새 워크트리(작업 목록에도 추가)를 만들고 그 안에서 에이전트 실행 */
   worktreeAgent: (o: { repoDir: string; title: string; providerId: string }) => call<Task>('term:worktreeAgent', o)
 }
+
+// ---------- 오케스트레이션 ----------
+export type { OrchState, OrchSubtask } from '@core/types'
+export const orch = {
+  create: (input: { title?: string; goal: string; workdir: string; plannerChain: string[]; workerChain: string[]; maxParallel?: number; verifyCommand?: string }) => call<Task>('orch:create', input),
+  replan: (id: string) => call<void>('orch:replan', id),
+  approve: (id: string, subtasks: { key: string; title: string; instructions: string; dependsOn: string[] }[]) => call<void>('orch:approve', id, subtasks),
+  resolve: (id: string, key: string, action: 'retry' | 'skip' | 'resolved') => call<void>('orch:resolve', id, key, action),
+  stop: (id: string) => call<void>('orch:stop', id),
+  resume: (id: string) => call<void>('orch:resume', id)
+}

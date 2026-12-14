@@ -8,7 +8,7 @@ import { PortChips, usePorts } from './Ports'
 const STATUS_LABEL: Record<DiffFile['status'], string> = { A: '추가', M: '수정', D: '삭제', '?': '새 파일' }
 
 /** 작업의 변경 사항: 워크트리면 만든 시점 대비, 아니면 작업 폴더 저장소의 HEAD 대비 */
-export function ChangesPanel({ task, providers, onCount, onOpenFile }: { task: TaskWithRun; providers: ProviderStatus[]; onCount?: (n: number) => void; onOpenFile?: (f: string) => void }) {
+export function ChangesPanel({ task, providers, onCount, onOpenFile, onOpenFiles }: { task: TaskWithRun; providers: ProviderStatus[]; onCount?: (n: number) => void; onOpenFile?: (f: string) => void; onOpenFiles?: (fs: string[]) => void }) {
   const agents = agentChoices(providers)
   const taskPorts = usePorts().filter((p) => p.taskIds.includes(task.id))
   const [data, setData] = useState<TaskChanges>()
@@ -160,6 +160,11 @@ export function ChangesPanel({ task, providers, onCount, onOpenFile }: { task: T
           </span>
         )}
         <div style={{ flex: 1 }} />
+        {onOpenFiles && data && data.files.some((f) => f.status !== 'D') && (
+          <button className="btn small ghost" title="바뀐 파일을 파일 탭에 모두 엽니다" onClick={() => onOpenFiles(data.files.filter((f) => f.status !== 'D' && !f.binary).map((f) => f.path).slice(0, 30))}>
+            모두 열기
+          </button>
+        )}
         <button className="icon-btn" title="새로고침" disabled={loading} onClick={() => void load()}>
           <RefreshCw className="ico" style={loading ? { animation: 'spin 1s linear infinite' } : undefined} />
         </button>

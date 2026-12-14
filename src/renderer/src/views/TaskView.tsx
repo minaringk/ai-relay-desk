@@ -23,7 +23,13 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
   const [handoffRole, setHandoffRole] = useState<RoleName>('worker')
   const [queue, setQueue] = useState<string[]>([])
   const [panel, setPanel] = useState<'ledger' | 'changes' | 'files'>('ledger')
-  const [openFile, setOpenFile] = useState<string>()
+  const [fileTabs, setFileTabs] = useState<string[]>([])
+  const [activeFile, setActiveFile] = useState<string>()
+  const openFiles = (fs: string[], first?: string) => {
+    setFileTabs((t) => [...t, ...fs.filter((f) => !t.includes(f))])
+    setActiveFile(first ?? fs[0])
+    setPanel('files')
+  }
   const [changeCount, setChangeCount] = useState(0)
   const [ledgerW, setLedgerW, resetLedgerW] = useStoredSize('ledger', 340, 220, 900)
   const [composerH, setComposerH, resetComposerH] = useStoredSize('composer', 76, 44, 560)
@@ -46,7 +52,8 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
     setQueue([])
     setEditLedger(null)
     setChangeCount(0)
-    setOpenFile(undefined)
+    setFileTabs([])
+    setActiveFile(undefined)
     void load()
   }, [load])
 
@@ -261,7 +268,7 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
                 변경 사항{changeCount ? ` ${changeCount}` : ''}
               </button>
               <button className={panel === 'files' ? 'on' : ''} onClick={() => setPanel('files')} disabled={!task.workdir} title={task.workdir ? '작업 폴더의 파일 보기·편집' : '작업 폴더가 없는 작업'}>
-                파일
+                파일{fileTabs.length ? ` ${fileTabs.length}` : ''}
               </button>
             </div>
             {panel !== 'ledger' ? null : editLedger === null ? (
@@ -286,16 +293,22 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
             )}
           </header>
           {panel === 'files' && task.workdir ? (
-            <FilesPanel task={task} file={openFile} onFile={setOpenFile} />
+            <FilesPanel
+              task={task}
+              tabs={fileTabs}
+              active={activeFile}
+              onChange={(t, a) => {
+                setFileTabs(t)
+                setActiveFile(a)
+              }}
+            />
           ) : panel === 'changes' && task.workdir ? (
             <ChangesPanel
               task={task}
               providers={providers}
               onCount={setChangeCount}
-              onOpenFile={(f) => {
-                setOpenFile(f)
-                setPanel('files')
-              }}
+              onOpenFile={(f) => openFiles([f], f)}
+              onOpenFiles={(fs) => openFiles(fs)}
             />
           ) : editLedger === null ? (
             <div className="ledger-body">

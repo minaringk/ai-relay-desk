@@ -1,3 +1,4 @@
+import { DEFAULT_EXPLORER_SETTINGS } from './explorer/types'
 import type { ProviderConfig, ProviderType, Settings } from './types'
 
 export const BRAND: Record<ProviderType, string> = {
@@ -44,5 +45,6 @@ export const DEFAULT_SETTINGS: Settings = {
   autoApproveCommands: false,
   handoffRecentMessages: 8,
   rateLimitRetries: 2,
-  skipSameProviderOnQuota: true
+  skipSameProviderOnQuota: true,
+  explorer: DEFAULT_EXPLORER_SETTINGS
 }

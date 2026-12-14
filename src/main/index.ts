@@ -2,7 +2,8 @@ import { app, BrowserWindow, shell } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EngineHost } from './engineHost'
-import { registerIpc, registerTaskIpc } from './ipc'
+import { ExplorerHost } from './explorerHost'
+import { registerExplorerIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -70,7 +71,13 @@ app.whenReady().then(async () => {
   const services = new Services()
   await services.detectClis().catch((e) => console.error('[cli detect]', e))
   registerIpc(services)
-  registerTaskIpc(services, new EngineHost(services))
+  const engineHost = new EngineHost(services)
+  registerTaskIpc(services, engineHost)
+  const explorer = new ExplorerHost(services, engineHost)
+  registerExplorerIpc(services, explorer)
+  // 탐색기 인덱스는 시작 직후 백그라운드에서 증분 갱신 → 이후 폴더 감시
+  if (!process.env['RELAY_SMOKE_NO_EXPLORER'])
+    setTimeout(() => void explorer.refresh().finally(() => explorer.startWatch()), process.env['RELAY_SMOKE'] ? 0 : 1500)
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

@@ -3,6 +3,8 @@ import type { PriceTable } from '@core/pricing'
 import type { ProviderConfig, ProviderType, Settings } from '@core/types'
 import { api, type ProviderStatus } from '../api'
 import { ChainEditor } from '../components/ChainEditor'
+import { EXPLORER_SOURCES, SOURCE_LABEL } from '@core/explorer/types'
+import { explorer, type ExplorerStatus } from '../api'
 
 interface Props {
   providers: ProviderStatus[]
@@ -155,6 +157,8 @@ export function SettingsView({ providers, refresh }: Props) {
         </div>
       </section>
 
+      <ExplorerSettingsSection settings={settings} save={save} />
+
       <section>
         <h2>가격표 (USD / 1M 토큰)</h2>
         <p className="muted small">키: "providerId:model", "model", 또는 와일드카드("claude-opus*"). 기본값은 추정치이므로 실제 요금에 맞게 수정하세요.</p>
@@ -281,5 +285,74 @@ function ProviderCard({
         <span className="muted small">{msg}</span>
       </div>
     </div>
+  )
+}
+
+function ExplorerSettingsSection({ settings, save }: { settings: Settings; save: (s: Settings) => Promise<void> }) {
+  const ex = settings.explorer
+  const [st, setSt] = useState<ExplorerStatus | null>(null)
+  const [roots, setRoots] = useState(ex.gitRoots.join('\n'))
+  const [msg, setMsg] = useState('')
+  useEffect(() => void explorer.status().then(setSt), [])
+  const set = (patch: Partial<Settings['explorer']>) => save({ ...settings, explorer: { ...ex, ...patch } })
+  const PATHS: Record<string, string> = {
+    claude: st?.roots.claude ?? '~/.claude/projects',
+    codex: st?.roots.codex ?? '~/.codex/sessions',
+    gemini: st?.roots.gemini ?? '~/.gemini/tmp',
+    orca: st?.orcaInstalled ? 'Orca CLI (worktree/agent list)' : 'Orca CLI 없음 — 건너뜀',
+    git: '아래 루트 폴더의 git worktree list',
+    app: '이 앱의 Task'
+  }
+  return (
+    <section>
+      <h2>세션·워크트리 탐색기</h2>
+      <p className="muted small">다른 도구의 세션 파일은 읽기만 하며, 인덱스는 이 Mac의 로컬 캐시(explorer.sqlite)에만 저장됩니다. 외부로 전송하지 않습니다.</p>
+      <div className="form-grid" style={{ maxWidth: 720 }}>
+        {EXPLORER_SOURCES.map((s) => (
+          <label key={s} className="check">
+            <input type="checkbox" checked={ex.sources[s]} onChange={(e) => set({ sources: { ...ex.sources, [s]: e.target.checked } })} />
+            <b style={{ width: 60 }}>{SOURCE_LABEL[s]}</b>
+            <span className="muted small mono">{PATHS[s]}</span>
+            <span className="muted small">{st ? `${st.counts[s] ?? 0}개` : ''}</span>
+          </label>
+        ))}
+        <label>
+          git 워크트리 루트 폴더 (한 줄에 하나, ~ 사용 가능)
+          <textarea className="mono" rows={2} value={roots} onChange={(e) => setRoots(e.target.value)} onBlur={() => set({ gitRoots: roots.split('\n').map((x) => x.trim()).filter(Boolean) })} />
+        </label>
+        <label>
+          저장소 탐색 깊이
+          <input type="number" min={1} max={6} value={ex.gitScanDepth} onChange={(e) => set({ gitScanDepth: Number(e.target.value) })} />
+        </label>
+        <label>
+          "원래 도구에서 열기"에 쓸 터미널
+          <select value={ex.terminalApp} onChange={(e) => set({ terminalApp: e.target.value as 'Terminal' | 'iTerm' })}>
+            <option value="Terminal">Terminal.app</option>
+            <option value="iTerm">iTerm</option>
+          </select>
+        </label>
+        <label>
+          워크트리를 열 에디터 앱 이름
+          <input value={ex.editorApp} onChange={(e) => set({ editorApp: e.target.value })} />
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={ex.watch} onChange={(e) => set({ watch: e.target.checked })} />
+          세션 폴더 변경을 감시해 자동으로 증분 갱신
+        </label>
+        <div className="row">
+          <button
+            className="btn"
+            onClick={async () => {
+              setMsg('인덱스를 다시 만드는 중…')
+              setSt(await explorer.clearCache())
+              setMsg('다시 만들었습니다.')
+            }}
+          >
+            탐색기 인덱스 다시 만들기
+          </button>
+          <span className="muted small">{msg}</span>
+        </div>
+      </div>
+    </section>
   )
 }

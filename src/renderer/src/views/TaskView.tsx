@@ -228,6 +228,13 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
     }
     case 'system':
       return <div className="event">{item.content}</div>
+    case 'import':
+      return (
+        <details className="import-block">
+          <summary>📥 가져온 외부 세션 기록 · {String(meta.from ?? '')} (펼쳐 보기)</summary>
+          <pre>{item.content}</pre>
+        </details>
+      )
     case 'error':
       return <div className="event error">⚠ {item.content}</div>
     case 'command': {

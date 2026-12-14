@@ -1,4 +1,5 @@
 // 프로바이더 공통 인터페이스 및 앱 전역 타입 (렌더러/메인/테스트 공용, Node 의존 없음)
+import type { ExplorerSettings } from './explorer/types'
 
 export type ErrorKind = 'quota' | 'rate_limit' | 'context_overflow' | 'auth' | 'network' | 'other'
 
@@ -100,6 +101,8 @@ export interface Settings {
   rateLimitRetries: number
   /** quota로 인계할 때 같은 프로바이더(계정)의 다음 모델은 건너뜀 (예: Claude 구독 한도) */
   skipSameProviderOnQuota: boolean
+  /** 세션·워크트리 탐색기 */
+  explorer: ExplorerSettings
 }
 
 /** 모델 참조 "providerId:model" (model에 ':'가 있어도 첫 ':' 기준 분리) */
@@ -158,7 +161,7 @@ export interface Task {
   updatedAt: number
 }
 
-export type TimelineKind = 'user' | 'assistant' | 'handoff' | 'system' | 'error' | 'command'
+export type TimelineKind = 'user' | 'assistant' | 'handoff' | 'system' | 'error' | 'command' | 'import'
 
 export interface TimelineItem {
   id: string
@@ -182,7 +185,7 @@ export interface UsageRecord {
   createdAt: number
 }
 
-export type HandoffReason = ErrorKind | 'manual' | 'budget'
+export type HandoffReason = ErrorKind | 'manual' | 'budget' | 'import'
 
 export interface PendingHandoff {
   from: string

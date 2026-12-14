@@ -6,6 +6,7 @@
 - **자동 인계**: 한 AI의 토큰/쿼터가 떨어지거나 레이트 리밋·컨텍스트 초과가 나면 폴백 체인의 다음 AI가 Task Ledger를 받아 이어서 작업. 같은 프로바이더의 다른 모델로도 넘어갑니다(예: Opus → Sonnet → GPT).
 - **Tester loop**: 작업 폴더에서 검증 명령(`npm test` 등)을 실행하고, 실패 로그를 넣어 다시 고치게 함
 - **Panel**: 같은 질문을 N개 모델에 병렬로 보낸 뒤, Judge가 근거를 인용해 비교·통합 (다수결 금지)
+- **탐색기**: Claude Code·Codex·Gemini CLI 세션, Orca 워크트리·에이전트, git 워크트리, 앱 Task를 한 화면에 모아 검색·열람하고, 아무 세션이나 골라 원하는 모델로 **이어받기**
 
 제품 스펙은 [SPEC.md](SPEC.md)에 있습니다.
 
@@ -47,7 +48,10 @@ RELAY_SMOKE=1 RELAY_SMOKE_DIR=/tmp/relay-smoke RELAY_SMOKE_JS=scripts/smoke/m2.j
 | `scripts/smoke/m2.js` | SQLite 작업 생성, Relay, 쿼터 소진 → 자동 인계, 타임라인/Ledger UI |
 | `scripts/smoke/m3.js` | Cross-check(FAIL → 수정 → PASS), Panel(병렬 → Judge) |
 | `scripts/smoke/m4.js` | CLI 감지, Tester loop(승인 대화상자 → 검증 명령). **실제 claude CLI를 호출**하므로 구독 사용량이 조금 듭니다 |
+| `scripts/smoke/m45.js` | 탐색기: 이 Mac의 실제 세션을 읽기 전용으로 인덱싱, 검색, 뷰어, git 상태, Mock 모델로 이어받기 |
 | `scripts/smoke/m5.js` | 작업 토큰 예산에 도달하면 중지, 사용량 화면 |
+
+실데이터 인덱싱 점검(선택): `REAL=1 REAL_DB=/tmp/explorer.sqlite npx vitest run src/core/explorer/real.local.test.ts --silent=false` — 이 Mac의 세션 폴더를 읽어 개수·시간만 출력합니다.
 
 ## 구조
 
@@ -75,12 +79,33 @@ src/
 | `settings.json` | 프로바이더 설정, 체인, 예산 (**키 없음**) |
 | `prices.json` | 가격표 (앱의 설정 화면에서 편집) |
 | `secrets.enc.json` | safeStorage로 암호화한 API 키 **암호문만** (권한 0600) |
+| `explorer.sqlite` | 탐색기 인덱스 캐시 (언제 지워도 다시 만들어짐, 비밀 값은 가린 뒤 저장) |
 
 ### 보안
 
 - API 키는 `safeStorage.encryptString`(macOS Keychain에 보관된 키)으로 암호화한 바이트만 디스크에 씁니다. `safeStorage`를 쓸 수 없으면 저장을 거부하고, 평문으로 저장하는 경로는 없습니다. 키는 메인 프로세스에서만 복호화하며, 렌더러는 "키 있음/없음"만 알 수 있습니다.
 - 렌더러: `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, CSP 적용, 외부 페이지로 이동 금지. preload는 정해진 IPC 채널 접두사와 이벤트 채널만 허용합니다.
 - 셸 명령(검증 명령)은 작업 폴더 안에서만 실행합니다. 심볼릭 링크를 따라 폴더 밖으로 나가는 경로도 막습니다. 실행할 때마다 승인 대화상자를 띄우며, 설정에서 자동 허용으로 바꿀 수 있습니다.
+
+## 세션·워크트리 탐색기 (SPEC 8절, M4.5)
+
+| 소스 | 읽는 곳 | 비고 |
+|---|---|---|
+| Claude Code | `~/.claude/projects/<인코딩된 경로>/*.jsonl` | 세션 하위의 `subagents/*.jsonl`은 세션 일부라 따로 나열하지 않음 |
+| Codex | `~/.codex/sessions/YYYY/MM/DD/*.jsonl` | 현재(`{type,payload}`)·예전(래퍼 없음) 형식 모두 |
+| Gemini CLI | `~/.gemini/tmp/<프로젝트>/chats/*.jsonl·*.json`, `logs.json` | 프로젝트 경로는 `.project_root`. `logs.json`은 채팅 파일이 없는 세션만 (사용자 입력만 있음) |
+| Orca | `orca worktree list/agent list --json`, 본문 `orca agent read <id> --limit 100 --json` | CLI가 없으면 소스 자체를 건너뜀 |
+| git | 설정한 루트(기본 `~/workspace`, 깊이 3) 아래 저장소의 `git worktree list --porcelain` | `node_modules`·숨김 폴더 제외, 저장소 안으로는 더 내려가지 않음 |
+| 앱 | 이 앱의 Task | |
+
+- **읽기 전용**: 소스 코드에서 다른 도구의 파일에 쓰기·삭제 API를 쓰지 않으며, 테스트에서 인덱싱·뷰어 전후로 원본 파일의 mtime과 내용이 그대로인지 확인합니다. 외부 명령은 조회(`list`/`read`/`git status`)와 사용자가 누른 "열기"뿐입니다.
+- **소스별 파서 분리**: `src/core/explorer/sources/{claude,codex,gemini,orca,git}.ts`. 해석하지 못한 줄이나 파일은 건너뛰고 탐색기 상단의 "⚠ 경고"에 표시합니다. 읽지 못한 파일은 내용이 바뀔 때까지 다시 시도하지 않습니다.
+- **증분 인덱스**: 파일의 mtime과 크기가 같으면 다시 읽지 않습니다. 스트리밍으로 한 줄씩 읽고, 관심 있는 줄(`"type":"user"` 등)만 빠른 문자열 검사로 고른 뒤 JSON 파싱하며, 1MB가 넘는 줄(도구 출력 덤프 등)은 건너뜁니다. 이 Mac의 실데이터(Claude 398개·Codex 19개 파일, 약 3GB)를 처음 인덱싱하는 데 약 5초가 걸렸고, 이후에는 바뀐 파일만 읽습니다. 세션 폴더는 `fs.watch`로 감시해 4초 디바운스 후 자동으로 갱신하며, 새로고침 버튼도 있습니다.
+- **검색**: SQLite FTS5 `trigram`(한글 부분 문자열 가능). 3자 미만 검색어는 제목·첫 메시지·경로·브랜치에서 `LIKE`로 찾습니다. 세션당 본문 6만 자까지 색인합니다.
+- **프로젝트로 묶기**: git·Orca 워크트리 목록으로 "워크트리 경로 → 메인 워크트리 경로"를 만들고, 세션의 cwd가 속한 워크트리의 메인 경로를 묶음 키로 씁니다. 그래서 같은 저장소의 여러 워크트리와 그 안의 세션이 한 묶음이 됩니다. 하위 폴더까지 묶는 건 브랜치가 있는 실제 git 워크트리만입니다. Orca의 `~` 같은 폴더형 워크스페이스는 경로가 정확히 같을 때만 묶습니다.
+- **비밀 값 가림**: `sk-`, `sk-ant-`, `ghp_`/`github_pat_`, `AIza`, `xox?-`, `AKIA`, `hf_`, `glpat-`, JWT, `Bearer …`, `api_key=…`, PEM 개인키를 가립니다. 뷰어로 보내기 전에, 그리고 검색 인덱스·캐시에 저장하기 전에 모두 적용합니다. 그래서 캐시 DB에도 원래 값이 남지 않습니다.
+- **이 세션 이어받기**: 대화(최근 메시지 우선, 4만 자 이내, 도구 출력은 축약, 가림 처리)를 `import` 항목으로 새 Task에 넣고, "외부 세션 → 고른 모델" 인계를 대기시킵니다. 첫 요청 때 **기존 인계 로직**이 그대로 동작합니다: 새 모델이 기록을 요약해 Ledger를 만들고(`needsSummary`), 인계 패킷과 함께 이어서 작업합니다. 폴백 체인과 같은 회사 모델 선택도 그대로 쓸 수 있습니다.
+- **원래 도구에서 열기**: 프로젝트 폴더에서 Terminal.app 또는 iTerm(설정에서 선택)을 열고 실행합니다. Claude는 `claude --resume <id>`, Codex는 `codex resume <id>`입니다. Orca 항목은 `orca worktree activate` 후 Orca를 앞으로 가져옵니다. 처음 실행할 때 macOS가 "자동화(터미널 제어)" 권한을 묻습니다.
 
 ## 스펙과 다르게 결정한 것 (이유)
 
@@ -132,7 +157,20 @@ src/
 
 16. **앱 아이콘이 없습니다** (Electron 기본 아이콘). 서명·공증과 함께 나중에 처리합니다.
 
+17. **탐색기: Gemini 세션은 id로 바로 재개하지 않습니다.** 이 Mac의 Gemini CLI(0.72) 도움말상 `--resume`이 `latest` 또는 목록 번호만 받습니다. 그래서 "원래 도구에서 열기"는 프로젝트 폴더에서 `gemini --list-sessions`를 띄우고 번호로 이어가도록 안내합니다.
+
+18. **탐색기: 상태(진행 중/완료)는 확실히 알 수 있을 때만 표시합니다.**
+    - Orca 에이전트: `state` 값을 그대로 씁니다.
+    - Codex: 마지막 턴 이벤트를 봅니다. `task_complete`면 완료, `task_started` 뒤 파일이 15분 안에 바뀌었으면 진행 중입니다.
+    - Claude·Gemini 파일: 신뢰할 표시가 없어 비워 둡니다.
+
+19. **탐색기 인덱스는 별도 파일(`explorer.sqlite`)입니다.** 언제 지워도 다시 만들 수 있는 캐시라서 작업 DB(`relay.sqlite`)와 분리했습니다. 설정의 "탐색기 인덱스 다시 만들기"로 초기화할 수 있습니다.
+
+20. **탐색기 소스 경로는 기본 위치(`~/.claude`, `~/.codex`, `~/.gemini`)만 지원합니다.** 경로 바꾸기는 남은 일입니다. git 루트만 설정에서 바꿀 수 있습니다.
+
 ## 남은 일
+
+- 탐색기: 소스 경로 직접 지정, Orca 본문 100개 넘는 항목 페이지 넘기기, 아주 긴 목록의 가상 스크롤, Claude/Codex 서브에이전트 대화 펼쳐 보기
 
 - 코드서명·공증(Developer ID), 앱 아이콘, 자동 업데이트
 - 실제 API 키로 각 어댑터를 검증하는 일. 지금은 가짜 fetch로 응답 형식을 재현해 테스트했습니다. CLI는 claude(실제 실행으로 확인)와 codex(출력 형식 확인)만 확인했고, gemini는 이 개발 머신에서 계정 문제로 실행되지 않아 문서 형식 기준 테스트만 했습니다.

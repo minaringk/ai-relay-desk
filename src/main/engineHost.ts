@@ -17,6 +17,8 @@ export class EngineHost {
   readonly store: SqliteStore
   readonly engine: Engine
   private approvals = new Map<string, (ok: boolean) => void>()
+  /** 작업이 생기거나 바뀔 때 (탐색기 "앱" 소스 갱신용) */
+  onTaskChange?: () => void
 
   constructor(private s: Services) {
     this.store = new SqliteStore(join(s.dataDir, 'relay.sqlite'))
@@ -27,7 +29,10 @@ export class EngineHost {
       getProvider: (id) => s.getProvider(id),
       getSettings: () => s.settings.get(),
       getPrices: () => s.prices.get(),
-      emit: (e: EngineEvent) => this.broadcast('engine:event', e),
+      emit: (e: EngineEvent) => {
+        this.broadcast('engine:event', e)
+        if (e.type === 'task') this.onTaskChange?.()
+      },
       approveCommand: (r) => this.askApproval(r),
       runCommand: (cmd, cwd, signal) => runInWorkdir(cmd, cwd, cwd, signal),
       gitDiffStat: (cwd) => gitDiffStat(cwd)

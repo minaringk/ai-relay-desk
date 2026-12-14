@@ -1,0 +1,6 @@
+{"sessionId":"aaaa1111-0000-0000-0000-000000000001","projectHash":"h","startTime":"2026-12-01T00:00:00Z","lastUpdated":"2026-12-01T00:00:00Z","kind":"main"}
+{"id":"m1","timestamp":"2026-12-01T00:00:01Z","type":"user","content":[{"text":"다크 모드 추가"}]}
+{"$set":{"lastUpdated":"2026-12-01T00:00:01Z"}}
+{"id":"m2","timestamp":"2026-12-01T00:00:05Z","type":"gemini","content":"CSS 변수로 다크 모드를 넣었습니다.","model":"gemini-2.5-pro","toolCalls":[{"name":"write_file","args":{"path":"a.css"}}]}
+{"id":"m3","timestamp":"2026-12-01T00:00:06Z","type":"info","content":"저장됨"}
+{"$set":{"lastUpdated":"2026-12-01T00:00:09Z"}}

@@ -26,12 +26,13 @@ export function buildSystemPrompt(role: RoleName, custom: string | undefined, go
 const KIND_LABEL: Record<string, string> = {
   user: '사용자',
   command: '명령 실행 결과',
+  import: '가져온 외부 세션 기록',
   system: '시스템'
 }
 
 /** 타임라인 → 사람이 읽는 대화록 (최근 N개, 인계 이벤트는 제외) */
 export function transcript(items: TimelineItem[], n: number): string {
-  const relevant = items.filter((i) => i.kind === 'user' || i.kind === 'assistant' || i.kind === 'command')
+  const relevant = items.filter((i) => i.kind === 'user' || i.kind === 'assistant' || i.kind === 'command' || i.kind === 'import')
   return relevant
     .slice(-n)
     .map((i) => {
@@ -65,6 +66,7 @@ export const REASON_LABEL: Record<HandoffReason, string> = {
   rate_limit: '레이트 리밋(재시도 실패)',
   context_overflow: '컨텍스트 초과',
   manual: '사용자 수동 인계',
+  import: '외부 세션 가져오기',
   budget: '모델별 예산 상한 도달',
   auth: '인증 오류',
   network: '네트워크 오류',
@@ -87,6 +89,9 @@ export const LEDGER_REFRESH_INSTRUCTION =
 
 export const INCOMING_SUMMARY_INSTRUCTION =
   '이전 AI가 쿼터 소진 등으로 Ledger를 갱신하지 못하고 중단됐다. 작업을 이어받기 전에, 최근 메시지를 읽고 지금까지의 진행 상황을 요약해 Task Ledger 전체 섹션을 <ledger> 블록으로 갱신하라. 아직 작업을 이어서 하지는 마라.'
+
+export const IMPORT_SUMMARY_INSTRUCTION =
+  '다른 도구(외부 에이전트 세션)에서 진행하던 작업을 가져왔다. "가져온 외부 세션 기록"을 읽고 지금까지의 목표·결정사항·완료한 일·남은 일·열린 이슈·변경 파일을 정리해 Task Ledger 전체 섹션을 <ledger> 블록으로 작성하라. 아직 작업을 이어서 하지는 마라.'
 
 export function reviewInstruction(workerOutput: string): string {
   return `다음은 WORKER의 최신 결과물이다. 리뷰하라. 첫 줄은 "VERDICT: PASS" 또는 "VERDICT: FAIL".\n\n<worker_output>\n${workerOutput}\n</worker_output>`

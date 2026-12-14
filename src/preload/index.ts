@@ -1,10 +1,10 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
 /** 렌더러가 구독할 수 있는 이벤트 채널 화이트리스트 */
-const EVENT_CHANNELS = ['chat:event', 'engine:event', 'approval:request'] as const
+const EVENT_CHANNELS = ['chat:event', 'engine:event', 'approval:request', 'explorer:event'] as const
 type EventChannel = (typeof EVENT_CHANNELS)[number]
 
-const INVOKE_PREFIX = /^(app|settings|prices|secrets|providers|chat|dialog|tasks|usage|cli|approval):/
+const INVOKE_PREFIX = /^(app|settings|prices|secrets|providers|chat|dialog|tasks|usage|cli|approval|explorer):/
 
 const invoke = (channel: string, ...args: unknown[]) => {
   if (!INVOKE_PREFIX.test(channel)) return Promise.reject(new Error('허용되지 않은 채널: ' + channel))

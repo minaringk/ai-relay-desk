@@ -53,9 +53,37 @@ interface Provider {
 - M2: Task/Ledger/SQLite + Relay 흐름 + 에러 정규화 + 자동 인계 (모의 프로바이더로 쿼터 에러 주입 테스트)
 - M3: Cross-check, Panel
 - M4: CLI 어댑터(claude/codex/gemini) + 작업 폴더 + Tester loop
+- M4.5: 세션·워크트리 탐색기(8절) — 소스별 파서 + SQLite 증분 인덱스 + 탐색기 화면 + 이어받기/원래 도구에서 열기
 - M5: 사용량/예산, 다듬기, README(설치·빌드·dmg 열기 방법: 미서명이라 우클릭→열기)
 
 ## 7. 품질 기준
 - 실제 키 없이도 돌아가는 `MockProvider`(지정 턴에서 quota/context 에러를 던짐)로 인계·교차검증 로직 단위 테스트(vitest).
 - 렌더러는 Node 접근 금지(contextIsolation, preload IPC만). 키는 메인 프로세스에서만 복호화.
 - 셸 명령 실행은 항상 작업 폴더 내부, 사용자 승인 기본.
+
+## 8. 세션·워크트리 탐색기
+로컬 PC와 다른 에이전트 도구에 흩어진 워크트리·세션을 앱 안에서 한 곳에 모아 본다.
+
+### 수집 대상 (각 소스는 설정에서 켜고 끔)
+- Claude Code 세션: `~/.claude/projects/<인코딩된 프로젝트 경로>/*.jsonl`
+- Codex 세션: `~/.codex/sessions/YYYY/MM/DD/*.jsonl`
+- Gemini CLI 세션: `~/.gemini/tmp/<프로젝트>/chats`, `logs.json`
+- Orca: `orca worktree list --json`, `orca agent list --json`, 본문은 `orca agent read <id> --json` (CLI: `/Applications/Orca.app/Contents/Resources/bin/orca`, 없으면 이 소스는 건너뜀)
+- git 워크트리: 설정에서 지정한 루트 폴더(기본 `~/workspace`) 아래 저장소들의 `git worktree list --porcelain`
+- 앱 자체 Task
+
+### 화면
+- 사이드바 "탐색기" 탭. 목록 열: 도구(Claude/Codex/Gemini/Orca/git/앱), 프로젝트 경로, 브랜치/워크트리, 첫 메시지 또는 제목, 마지막 활동 시각, 사용 모델, 상태(진행 중/완료 — 알 수 있을 때만)
+- 필터(도구·프로젝트·기간), 전체 텍스트 검색, 프로젝트 단위로 묶어 보기(같은 저장소의 워크트리·세션을 한 묶음으로)
+- 세션 클릭 → 대화 내용 읽기 전용 뷰어
+
+### 액션
+- "이 세션 이어받기": 선택한 세션의 대화를 요약해 Task Ledger를 만들고 새 Task로 가져와, 사용자가 고른 아무 모델(같은 회사 모델 포함)로 이어서 작업. 기존 인계 로직을 재사용한다.
+- "원래 도구에서 열기": 해당 프로젝트 폴더에서 터미널(Terminal.app/iTerm)을 열어 `claude --resume <id>`, `codex resume <id>` 등을 실행. Orca 항목은 Orca에서 연다.
+- 워크트리 항목: Finder/에디터로 열기, git 상태 요약 표시.
+
+### 규칙
+- 다른 도구의 파일은 절대 수정·삭제하지 않고 읽기만 한다. 형식이 버전마다 바뀔 수 있으므로 소스별 파서를 분리하고, 못 읽는 파일은 건너뛰고 경고만 표시한다.
+- 인덱스는 로컬 SQLite에 캐시하고 파일 mtime 기준으로 증분 갱신한다(fs watch 또는 새로고침 버튼). 대용량 jsonl은 스트리밍으로 파싱한다.
+- 모든 데이터는 로컬에만 둔다. 외부로 전송하지 않는다. 세션 본문에 API 키·토큰 패턴(`sk-`, `ghp_`, `AIza` 등)이 보이면 뷰어에서 가린다.
+- 테스트: 소스별 샘플 fixture 파일로 파서 단위 테스트.

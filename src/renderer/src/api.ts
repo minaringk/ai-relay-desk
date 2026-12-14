@@ -33,7 +33,7 @@ const bridge = (window as unknown as { api: Bridge }).api
 const call = <T,>(channel: string, ...args: unknown[]) => bridge.invoke(channel, ...args) as Promise<T>
 
 export const api = {
-  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
+  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'explorer:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
   settings: {
     get: () => call<Settings>('settings:get'),
     set: (s: Settings) => call<Settings>('settings:set', s)
@@ -96,4 +96,50 @@ export const tasks = {
 export const usage = {
   summary: (filter: { since?: number; taskId?: string } = {}) => call<(UsageRow & { cost: number })[]>('usage:summary', filter),
   daily: (since: number) => call<{ day: string; tokens: number; cost: number }[]>('usage:daily', since)
+}
+
+// ---------- 탐색기 ----------
+import type { ExplorerItem, ExplorerMessage, ExplorerQuery, ExplorerRow, ExplorerSource, ExplorerWarning } from '@core/explorer/types'
+
+export interface ExplorerStatus {
+  enabled: ExplorerSource[]
+  orcaInstalled: boolean
+  roots: Record<string, string>
+  lastRefresh: number
+  refreshing: boolean
+  warnings: ExplorerWarning[]
+  counts: Record<ExplorerSource, number>
+}
+export interface GitStatus {
+  path: string
+  branch?: string
+  upstream?: string
+  ahead: number
+  behind: number
+  staged: number
+  modified: number
+  untracked: number
+  conflicted: number
+  files: string[]
+}
+export type ExplorerEvent =
+  | { type: 'refresh-start'; sources: ExplorerSource[] }
+  | { type: 'progress'; source: ExplorerSource; done: number; total: number }
+  | { type: 'refreshed' }
+  | { type: 'updated'; source: ExplorerSource }
+
+export const explorer = {
+  status: () => call<ExplorerStatus>('explorer:status'),
+  list: (q: ExplorerQuery) => call<{ rows: ExplorerRow[]; projects: { key: string; count: number; last: number }[] }>('explorer:list', q),
+  refresh: () => call<ExplorerStatus>('explorer:refresh'),
+  messages: (id: string) => call<{ item: ExplorerItem; messages: ExplorerMessage[]; note?: string }>('explorer:messages', id),
+  gitStatus: (id: string) => call<GitStatus>('explorer:gitStatus', id),
+  openOriginal: (id: string) => call<string>('explorer:openOriginal', id),
+  openFolder: (id: string, how: 'finder' | 'editor' | 'terminal') => call<void>('explorer:openFolder', id, how),
+  takeover: (input: { id: string; flow: 'relay' | 'crosscheck'; workerChain: string[]; reviewerChain?: string[]; instruction: string }) => call<Task>('explorer:takeover', input),
+  clearCache: () => call<ExplorerStatus>('explorer:clearCache')
+}
+
+export function errMsg(e: unknown): string {
+  return (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }

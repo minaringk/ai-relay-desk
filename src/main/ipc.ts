@@ -3,6 +3,8 @@ import { validateTaskConfig } from '../core/engine'
 import { estimateCost } from '../core/pricing'
 import type { ChatMessage, RoleName, Settings, TaskConfig } from '../core/types'
 import type { EngineHost } from './engineHost'
+import type { ExplorerHost, TakeoverInput } from './explorerHost'
+import type { ExplorerQuery } from '../core/explorer/types'
 import { parseModelRef } from '../core/types'
 import type { Services } from './services'
 
@@ -18,6 +20,7 @@ export function registerIpc(s: Services): void {
   ipcMain.handle('settings:set', (_e, next: Settings) => {
     const r = s.settings.set(next)
     s.invalidate()
+    for (const fn of s.settingsListeners) fn()
     return r
   })
   ipcMain.handle('prices:get', () => s.prices.get())
@@ -137,4 +140,18 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     }
     return [...days.values()].sort((a, b) => a.day.localeCompare(b.day))
   })
+}
+
+// ---------- 세션·워크트리 탐색기 ----------
+export function registerExplorerIpc(s: Services, ex: ExplorerHost): void {
+  ipcMain.handle('explorer:status', () => ex.status())
+  ipcMain.handle('explorer:list', (_e, q: ExplorerQuery) => ex.list(q ?? {}))
+  ipcMain.handle('explorer:refresh', () => ex.refresh().then(() => ex.status()))
+  ipcMain.handle('explorer:messages', (_e, id: string) => ex.messages(id))
+  ipcMain.handle('explorer:gitStatus', (_e, id: string) => ex.gitStatus(id))
+  ipcMain.handle('explorer:openOriginal', (_e, id: string) => ex.openOriginal(id))
+  ipcMain.handle('explorer:openFolder', (_e, id: string, how: 'finder' | 'editor' | 'terminal') => ex.openFolder(id, how))
+  ipcMain.handle('explorer:takeover', (_e, input: TakeoverInput) => ex.takeover(input))
+  ipcMain.handle('explorer:clearCache', () => ex.clearCache().then(() => ex.status()))
+  s.settingsListeners.push(() => ex.startWatch())
 }

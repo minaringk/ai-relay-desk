@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, tasks, type EngineEvent, type ProviderStatus, type TaskWithRun } from './api'
 import { ApprovalModal } from './components/ApprovalModal'
 import { ChatView } from './views/ChatView'
+import { ExplorerView } from './views/ExplorerView'
 import { NewTaskView } from './views/NewTaskView'
 import { SettingsView } from './views/SettingsView'
 import { TaskView } from './views/TaskView'
 import { UsageView } from './views/UsageView'
 
-type View = { name: 'new' } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' }
+type View = { name: 'new' } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' } | { name: 'explorer' }
 
 const STATUS_ICON = { idle: '○', running: '◐', done: '●', error: '⚠', stopped: '■' }
 
@@ -70,6 +71,9 @@ export function App() {
           ))}
         </div>
         <nav className="sidebar-nav">
+          <button className={view.name === 'explorer' ? 'active' : ''} onClick={() => nav({ name: 'explorer' })}>
+            🗂 탐색기
+          </button>
           <button className={view.name === 'chat' ? 'active' : ''} onClick={() => nav({ name: 'chat' })}>
             💬 빠른 채팅
           </button>
@@ -97,6 +101,16 @@ export function App() {
         )}
         {view.name === 'chat' && <ChatView providers={providers} defaultModel={defaultChain.find((r) => providers.find((p) => p.id === r.split(':')[0])?.available)} />}
         {view.name === 'usage' && <UsageView providers={providers} />}
+        {view.name === 'explorer' && (
+          <ExplorerView
+            providers={providers}
+            defaultChain={defaultChain}
+            openTask={(id) => {
+              void refreshTasks()
+              nav({ name: 'task', id })
+            }}
+          />
+        )}
         {view.name === 'settings' && <SettingsView providers={providers} refresh={refresh} />}
       </main>
       <ApprovalModal />

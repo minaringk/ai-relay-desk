@@ -7,6 +7,7 @@ import {
   buildHandoffPacket,
   buildSystemPrompt,
   buildUserMessage,
+  IMPORT_SUMMARY_INSTRUCTION,
   INCOMING_SUMMARY_INSTRUCTION,
   judgeInstruction,
   LEDGER_REFRESH_INSTRUCTION,
@@ -173,6 +174,32 @@ export class Engine {
     this.deps.store.createTask(t)
     this.deps.emit({ type: 'task', task: t })
     return t
+  }
+
+  /**
+   * 외부 도구 세션을 새 Task로 가져온다. 기존 인계 로직을 그대로 쓴다:
+   * 가져온 대화 기록을 타임라인에 넣고 "외부 세션 → Worker 주 모델" 인계를 대기시켜 두면,
+   * 첫 요청 때 새 모델이 기록을 요약해 Ledger를 만들고(needsSummary) 인계 패킷과 함께 이어서 작업한다.
+   */
+  importSession(input: {
+    title?: string
+    goal: string
+    workdir?: string
+    config: TaskConfig
+    /** 표시용 출처 (예: "claude:1234-…") */
+    from: string
+    /** 가림 처리된 대화 기록 */
+    transcript: string
+    meta?: Record<string, unknown>
+  }): Task {
+    const t = this.createTask({ title: input.title, goal: input.goal, workdir: input.workdir, config: input.config })
+    const chain = chainFor(input.config, 'worker')
+    if (!chain.length) throw new Error('이어받을 Worker 모델을 선택하세요.')
+    this.addItem(t.id, 'import', input.transcript, { from: input.from, ...input.meta })
+    const pending: PendingHandoff = { from: input.from, to: chain[0], reason: 'import', needsSummary: true }
+    this.setTask(t.id, { pending: { worker: pending }, active: { worker: 0 } })
+    this.addItem(t.id, 'handoff', `${input.from} → ${chain[0]} · ${REASON_LABEL.import}`, { from: input.from, to: chain[0], reason: 'import', role: 'worker', ledgerUpdatedBy: 'to', skipped: [] })
+    return this.mustTask(t.id)
   }
 
   isRunning(taskId: string): boolean {
@@ -346,7 +373,11 @@ export class Engine {
       const pending = task.pending?.[role]
       if (pending && pending.to === ref) {
         if (pending.needsSummary) {
-          const sum = await this.invoke(rs, taskId, role, ref, INCOMING_SUMMARY_INSTRUCTION, { ledgerRefresh: true })
+          const sum = await this.invoke(rs, taskId, role, ref, pending.reason === 'import' ? IMPORT_SUMMARY_INSTRUCTION : INCOMING_SUMMARY_INSTRUCTION, {
+            ledgerRefresh: true,
+            // 가져온 기록은 한 항목이지만 그 뒤 메시지까지 포함되도록 넉넉히
+            recentN: pending.reason === 'import' ? Math.max(rs.recentN, 4) : undefined
+          })
           if (!sum.ok && this.handleCallError(rs, sum.error!) === 'handoff') {
             await this.handoff(rs, taskId, role, sum.error!.kind)
             continue

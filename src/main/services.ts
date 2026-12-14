@@ -33,6 +33,8 @@ export class Services {
   readonly dataDir: string
   private cache = new Map<string, { sig: string; provider: Provider }>()
   extras: FactoryExtras = {}
+  /** 설정이 저장될 때 호출 (탐색기 감시 재시작 등) */
+  settingsListeners: (() => void)[] = []
   /** CLI 감지 결과 (M4): providerId → 실행 파일 경로 또는 undefined */
   cliStatus: Record<string, { path?: string; version?: string }> = {}
 

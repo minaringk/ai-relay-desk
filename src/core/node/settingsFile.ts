@@ -43,6 +43,11 @@ export class SettingsFile {
       ...structuredClone(DEFAULT_SETTINGS),
       ...raw,
       budget: { ...DEFAULT_SETTINGS.budget, ...raw.budget },
+      explorer: {
+        ...DEFAULT_SETTINGS.explorer,
+        ...raw.explorer,
+        sources: { ...DEFAULT_SETTINGS.explorer.sources, ...raw.explorer?.sources }
+      },
       providers
     }
     return this.cache

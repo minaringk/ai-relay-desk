@@ -92,9 +92,21 @@ export function SettingsView({ providers, refresh }: Props) {
             />
           ))}
         </div>
-        <button className="btn" onClick={addCompat}>
-          + OpenAI 호환 서버 추가 (vLLM 등)
-        </button>
+        <div className="row">
+          <button className="btn" onClick={addCompat}>
+            + OpenAI 호환 서버 추가 (vLLM 등)
+          </button>
+          <button
+            className="btn"
+            onClick={async () => {
+              await api.detectCli()
+              await refresh()
+              setSaved('CLI 감지 완료')
+            }}
+          >
+            CLI 다시 감지
+          </button>
+        </div>
       </section>
 
       <section>
@@ -227,6 +239,17 @@ function ProviderCard({
             </button>
           )}
         </div>
+      )}
+      {cfg.type.startsWith('cli-') && (
+        <>
+          <div className="muted small mono" style={{ wordBreak: 'break-all' }}>
+            {status?.cliPath ? `${status.cliPath}${status.cliVersion ? ` · ${status.cliVersion}` : ''}` : 'PATH에서 찾지 못함 — 설치 후 "CLI 다시 감지"'}
+          </div>
+          <label className="small">
+            추가 인자 (선택{cfg.type === 'cli-gemini' ? ', 예: --skip-trust' : ''})
+            <input className="mono" defaultValue={cfg.cliArgs ?? ''} onBlur={(e) => e.target.value !== (cfg.cliArgs ?? '') && onPatch({ cliArgs: e.target.value.trim() })} />
+          </label>
+        </>
       )}
       {(cfg.type === 'openai-compat' || cfg.baseUrl) && (
         <label className="small">

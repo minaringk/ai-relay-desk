@@ -33,3 +33,16 @@ describe('에러 정규화', () => {
     expect(normalizeThrown(new TypeError('fetch failed')).kind).toBe('network')
   })
 })
+
+import { estimateCost, findPrice, DEFAULT_PRICES } from './pricing'
+describe('가격표', () => {
+  it('정확 일치 > 모델명 > 구체적인 와일드카드 순', () => {
+    expect(findPrice(DEFAULT_PRICES, 'anthropic:claude-opus-5-5')).toEqual(DEFAULT_PRICES['claude-opus*'])
+    expect(findPrice(DEFAULT_PRICES, 'openai:gpt-5-mini')).toEqual(DEFAULT_PRICES['gpt-5-mini*'])
+    expect(findPrice(DEFAULT_PRICES, 'gemini:gemini-2.5-flash-lite')).toEqual(DEFAULT_PRICES['gemini-*-flash-lite*'])
+    expect(findPrice(DEFAULT_PRICES, 'claude-cli:opus')).toEqual({ input: 0, output: 0 })
+    expect(findPrice({ 'x:y': { input: 9, output: 9 }, 'y': { input: 1, output: 1 } }, 'x:y')!.input).toBe(9)
+    expect(estimateCost({ m: { input: 2, output: 4 } }, 'p:m', 1_000_000, 500_000)).toBe(4)
+    expect(estimateCost({}, 'p:unknown', 100, 100)).toBe(0)
+  })
+})

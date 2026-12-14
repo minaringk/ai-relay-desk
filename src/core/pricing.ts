@@ -15,6 +15,10 @@ export const DEFAULT_PRICES: PriceTable = {
   'gemini-*-pro*': { input: 1.25, output: 10 },
   'gemini-*-flash-lite*': { input: 0.1, output: 0.4 },
   'gemini-*-flash*': { input: 0.3, output: 2.5 },
+  // CLI 에이전트는 구독 요금제 → 토큰당 비용 0 (원하면 실제 단가로 바꿔 추정 가능)
+  'claude-cli:*': { input: 0, output: 0 },
+  'codex-cli:*': { input: 0, output: 0 },
+  'gemini-cli:*': { input: 0, output: 0 },
   'mock:*': { input: 1, output: 2 },
   'ollama:*': { input: 0, output: 0 },
   'lmstudio:*': { input: 0, output: 0 }

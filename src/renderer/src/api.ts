@@ -14,6 +14,9 @@ export interface ProviderStatus {
   needsKey: 'required' | 'optional' | 'none'
   available: boolean
   reason?: string
+  cliPath?: string
+  cliVersion?: string
+  cliArgs?: string
 }
 
 export type ChatEvent =
@@ -52,6 +55,7 @@ export const api = {
     send: (chatId: string, ref: string, messages: ChatMessage[], system?: string) => call<void>('chat:send', chatId, ref, messages, system),
     stop: (chatId: string) => call<void>('chat:stop', chatId)
   },
+  detectCli: () => call<Record<string, { path?: string; version?: string }>>('cli:detect'),
   pickFolder: () => call<string | undefined>('dialog:pickFolder')
 }
 

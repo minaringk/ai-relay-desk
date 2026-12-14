@@ -1,6 +1,8 @@
 // 메인 프로세스 서비스 묶음: 설정, 키, 프로바이더 레지스트리
 import { app } from 'electron'
 import { join } from 'node:path'
+import { CLI_BINARIES, CliProvider, splitArgs, type CliType } from '../core/node/cli'
+import { buildPath, detectBinary } from '../core/node/detect'
 import { createProvider, type FactoryExtras } from '../core/node/factory'
 import { PricesFile, SettingsFile } from '../core/node/settingsFile'
 import { BRAND, NEEDS_KEY } from '../core/defaults'
@@ -19,6 +21,9 @@ export interface ProviderStatus {
   needsKey: 'required' | 'optional' | 'none'
   available: boolean
   reason?: string
+  cliPath?: string
+  cliVersion?: string
+  cliArgs?: string
 }
 
 export class Services {
@@ -36,6 +41,30 @@ export class Services {
     this.settings = new SettingsFile(join(this.dataDir, 'settings.json'))
     this.prices = new PricesFile(join(this.dataDir, 'prices.json'))
     this.secrets = new SecretStore(join(this.dataDir, 'secrets.enc.json'))
+    this.extras = {
+      createCli: (cfg) => {
+        const path = this.cliStatus[cfg.id]?.path
+        if (!path) return undefined
+        return new CliProvider({ id: cfg.id, label: cfg.label, type: cfg.type as CliType, bin: path, models: cfg.models, extraArgs: splitArgs(cfg.cliArgs) })
+      }
+    }
+  }
+
+  /** 로그인 셸 PATH를 반영하고 CLI 설치 여부 감지 (claude/codex/gemini) */
+  async detectClis(): Promise<Record<string, { path?: string; version?: string }>> {
+    process.env.PATH = await buildPath()
+    const out: Record<string, { path?: string; version?: string }> = {}
+    await Promise.all(
+      this.settings
+        .get()
+        .providers.filter((p) => p.type.startsWith('cli-'))
+        .map(async (p) => {
+          out[p.id] = await detectBinary(CLI_BINARIES[p.type as CliType], process.env.PATH ?? '')
+        })
+    )
+    this.cliStatus = out
+    this.invalidate()
+    return out
   }
 
   config(id: string): ProviderConfig | undefined {
@@ -81,7 +110,10 @@ export class Services {
         hasKey,
         needsKey,
         available: !reason,
-        reason
+        reason,
+        cliPath: this.cliStatus[cfg.id]?.path,
+        cliVersion: this.cliStatus[cfg.id]?.version,
+        cliArgs: cfg.cliArgs
       }
     })
   }

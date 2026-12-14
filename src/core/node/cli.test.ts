@@ -1,0 +1,163 @@
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { CliProvider, splitArgs } from './cli'
+
+// 가짜 CLI: 받은 인자/stdin/cwd를 기록하고 FAKE_OUT 파일 내용을 stdout으로 출력
+let dir: string
+let bin: string
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), 'relay-cli-test-'))
+  bin = join(dir, 'fake-cli')
+  writeFileSync(
+    bin,
+    `#!${process.execPath}
+const fs = require('fs')
+let input = ''
+process.stdin.on('data', (d) => (input += d))
+process.stdin.on('end', () => {
+  fs.writeFileSync(process.env.FAKE_LOG, JSON.stringify({ args: process.argv.slice(2), stdin: input, cwd: process.cwd() }))
+  if (process.env.FAKE_SLEEP) return setTimeout(() => {}, 10000)
+  process.stdout.write(fs.readFileSync(process.env.FAKE_OUT, 'utf8'))
+  if (process.env.FAKE_STDERR) process.stderr.write(process.env.FAKE_STDERR)
+  process.exit(Number(process.env.FAKE_CODE || 0))
+})
+`
+  )
+  chmodSync(bin, 0o755)
+})
+
+function setup(type: 'cli-claude' | 'cli-codex' | 'cli-gemini', lines: unknown[], env: Record<string, string> = {}, extraArgs?: string[]) {
+  const out = join(dir, `${type}-${Math.random()}.out`)
+  const log = join(dir, `${type}-${Math.random()}.log`)
+  writeFileSync(out, lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n')
+  const p = new CliProvider({ id: type, label: type, type, bin, extraArgs, env: { FAKE_OUT: out, FAKE_LOG: log, ...env } })
+  const seen = () => JSON.parse(readFileSync(log, 'utf8')) as { args: string[]; stdin: string; cwd: string }
+  return { p, seen }
+}
+
+const req = (cwd?: string) => ({ model: 'sonnet', system: 'SYS-PROMPT', messages: [{ role: 'user' as const, content: 'USER-TASK' }], cwd })
+
+describe('claude -p 어댑터', () => {
+  it('stream-json 파싱: delta 스트리밍, 최종 result, 캐시 포함 사용량, 인자', async () => {
+    const { p, seen } = setup('cli-claude', [
+      { type: 'system', subtype: 'init' },
+      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '안' } } },
+      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '녕' } } },
+      { type: 'assistant', message: { content: [{ type: 'text', text: '안녕' }] } },
+      { type: 'result', subtype: 'success', is_error: false, result: '안녕', stop_reason: 'end_turn', usage: { input_tokens: 2, cache_creation_input_tokens: 100, cache_read_input_tokens: 50, output_tokens: 7 } }
+    ])
+    const deltas: string[] = []
+    const r = await p.run(req(dir), (e) => e.type === 'text' && deltas.push(e.delta), new AbortController().signal)
+    expect(r.error).toBeUndefined()
+    expect(r.text).toBe('안녕')
+    expect(deltas.join('')).toBe('안녕')
+    expect(r.usage).toEqual({ input: 152, output: 7 })
+    const s = seen()
+    expect(s.args).toEqual(expect.arrayContaining(['-p', '--output-format', 'stream-json', '--permission-mode', 'acceptEdits', '--append-system-prompt', 'SYS-PROMPT', '--model', 'sonnet']))
+    expect(s.stdin).toBe('USER-TASK')
+    expect(s.cwd.endsWith(dir.split('/').pop()!)).toBe(true)
+  })
+
+  it('작업 폴더 없으면 편집 불가 모드 + 임시 폴더, model=default면 --model 생략', async () => {
+    const { p, seen } = setup('cli-claude', [{ type: 'result', subtype: 'success', result: 'x', usage: {} }])
+    await p.run({ ...req(), model: 'default' }, () => {}, new AbortController().signal)
+    const s = seen()
+    expect(s.args).toContain('default')
+    expect(s.args).not.toContain('acceptEdits')
+    expect(s.args).not.toContain('--model')
+    expect(s.cwd).toContain('ai-relay-desk-scratch')
+  })
+
+  it('구독 사용량 한도 → quota', async () => {
+    const { p } = setup('cli-claude', [{ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1760000000' }], { FAKE_CODE: '1' })
+    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.error?.kind).toBe('quota')
+  })
+
+  it('Prompt is too long → context_overflow', async () => {
+    const { p } = setup('cli-claude', [{ type: 'result', subtype: 'success', is_error: true, result: 'Prompt is too long' }], { FAKE_CODE: '1' })
+    expect((await p.run(req(dir), () => {}, new AbortController().signal)).error?.kind).toBe('context_overflow')
+  })
+})
+
+describe('codex exec 어댑터', () => {
+  it('JSONL 파싱, 경고 item 무시, 사용량, 샌드박스 인자, stdin에 지침 포함', async () => {
+    const { p, seen } = setup('cli-codex', [
+      { type: 'thread.started', thread_id: 't' },
+      { type: 'item.completed', item: { id: 'i0', type: 'error', message: 'Under-development features enabled' } },
+      { type: 'turn.started' },
+      { type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'ls' } },
+      { type: 'item.completed', item: { id: 'i2', type: 'agent_message', text: '완료했습니다' } },
+      { type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 50, output_tokens: 5, reasoning_output_tokens: 3 } }
+    ])
+    const statuses: string[] = []
+    const r = await p.run(req(dir), (e) => e.type === 'status' && statuses.push(e.message), new AbortController().signal)
+    expect(r.error).toBeUndefined()
+    expect(r.text).toBe('완료했습니다')
+    expect(r.usage).toEqual({ input: 100, output: 8 })
+    expect(statuses[0]).toContain('ls')
+    const s = seen()
+    expect(s.args.slice(0, 2)).toEqual(['exec', '--json'])
+    expect(s.args).toEqual(expect.arrayContaining(['-C', dir, '-s', 'workspace-write', '-m', 'sonnet']))
+    expect(s.args[s.args.length - 1]).toBe('-')
+    expect(s.stdin).toContain('SYS-PROMPT')
+    expect(s.stdin).toContain('USER-TASK')
+  })
+
+  it('turn.failed usage limit → quota, 추가 인자 전달', async () => {
+    const { p, seen } = setup('cli-codex', [{ type: 'turn.failed', error: { message: "You've hit your usage limit. Upgrade to Pro" } }], { FAKE_CODE: '1' }, ['--profile', 'x'])
+    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.error?.kind).toBe('quota')
+    expect(seen().args.slice(-2)).toEqual(['--profile', 'x'])
+  })
+})
+
+describe('gemini -p 어댑터', () => {
+  it('stream-json 파싱', async () => {
+    const { p, seen } = setup('cli-gemini', [
+      { type: 'init', model: 'gemini-x' },
+      { type: 'message', role: 'user', content: 'USER-TASK' },
+      { type: 'message', role: 'assistant', content: 'He', delta: true },
+      { type: 'message', role: 'assistant', content: 'llo', delta: true },
+      { type: 'result', status: 'success', stats: { input_tokens: 9, output_tokens: 2 } }
+    ])
+    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.text).toBe('Hello')
+    expect(r.usage).toEqual({ input: 9, output: 2 })
+    expect(seen().args).toEqual(expect.arrayContaining(['-p', '', '--output-format', 'stream-json', '--approval-mode', 'auto_edit']))
+  })
+
+  it('비정상 종료 + stderr 레이트 리밋 → rate_limit, 비신뢰 폴더 → 안내', async () => {
+    const a = setup('cli-gemini', [], { FAKE_CODE: '1', FAKE_STDERR: 'Error: 429 Too Many Requests' })
+    expect((await a.p.run(req(dir), () => {}, new AbortController().signal)).error?.kind).toBe('rate_limit')
+    const b = setup('cli-gemini', [], { FAKE_CODE: '1', FAKE_STDERR: 'Gemini CLI is not running in a trusted directory.' })
+    const r = await b.p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.error?.kind).toBe('auth')
+    expect(r.error?.message).toContain('--skip-trust')
+  })
+})
+
+describe('공통', () => {
+  it('중지 신호로 자식 프로세스 종료', async () => {
+    const { p } = setup('cli-claude', [], { FAKE_SLEEP: '1' })
+    const ac = new AbortController()
+    const t0 = Date.now()
+    setTimeout(() => ac.abort(), 200)
+    const r = await p.run(req(dir), () => {}, ac.signal)
+    expect(r.error?.message).toContain('중지')
+    expect(Date.now() - t0).toBeLessThan(5000)
+  })
+
+  it('실행 파일 없음 → auth(설치 필요)', async () => {
+    const p = new CliProvider({ id: 'x', label: 'x', type: 'cli-claude', bin: join(dir, 'nope') })
+    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.error?.kind).toBe('auth')
+  })
+
+  it('splitArgs', () => {
+    expect(splitArgs(`--a b "c d" 'e f'`)).toEqual(['--a', 'b', 'c d', 'e f'])
+    expect(splitArgs('')).toEqual([])
+  })
+})

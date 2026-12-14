@@ -62,8 +62,9 @@ function runSmoke(win: BrowserWindow): void {
 // 스모크 테스트는 실제 사용자 데이터와 분리된 폴더 사용
 if (process.env['RELAY_SMOKE_DIR']) app.setPath('userData', process.env['RELAY_SMOKE_DIR'])
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   const services = new Services()
+  await services.detectClis().catch((e) => console.error('[cli detect]', e))
   registerIpc(services)
   registerTaskIpc(services, new EngineHost(services))
   createWindow()

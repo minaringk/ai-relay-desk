@@ -73,6 +73,8 @@ export interface ProviderConfig {
   baseUrl?: string
   /** 목록 API 실패 시/수동 지정 모델 */
   models?: string[]
+  /** CLI 전용: 추가 인자 (예: --skip-trust) */
+  cliArgs?: string
   /** mock 전용: N번째 호출(1부터)에서 에러 주입 */
   mockFailAt?: { call: number; kind: ErrorKind }[]
 }

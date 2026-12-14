@@ -54,6 +54,8 @@ export function registerIpc(s: Services): void {
     }
   })
 
+  ipcMain.handle('cli:detect', () => s.detectClis())
+
   // ---------- 단일 채팅 ----------
   const chats = new Map<string, AbortController>()
   ipcMain.handle('chat:send', (_e, chatId: string, ref: string, messages: ChatMessage[], system?: string) => {

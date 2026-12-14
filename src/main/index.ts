@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, screen, shell } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EngineHost } from './engineHost'
@@ -23,7 +23,16 @@ function createWindow(): void {
     }
   })
   win.once('ready-to-show', () => {
-    if (!process.env['RELAY_SMOKE']) win.show()
+    if (process.env['RELAY_SMOKE']) return
+    placeOnCursorDisplay(win)
+    win.show()
+    app.focus({ steal: true })
+    if (process.env['RELAY_DEVTOOLS']) win.webContents.openDevTools({ mode: 'detach' })
+  })
+  win.webContents.on('did-fail-load', (_e, code, desc, url) => console.error('[renderer] 로드 실패', code, desc, url))
+  win.webContents.on('render-process-gone', (_e, d) => console.error('[renderer] 프로세스 종료', d.reason, d.exitCode))
+  win.webContents.on('console-message', (e) => {
+    if (e.level === 'error' || e.level === 'warning') console.error(`[renderer:${e.level}]`, e.message)
   })
   if (process.env['RELAY_SMOKE']) runSmoke(win)
   // 앱 밖 페이지로의 이동 금지
@@ -40,6 +49,19 @@ function createWindow(): void {
   } else {
     void win.loadFile(join(__dirname, '../renderer/index.html'))
   }
+}
+
+/** 모니터가 여러 대일 때 엉뚱한(보조·세로) 모니터나 화면 밖에 뜨지 않도록, 커서가 있는 모니터의 작업 영역 가운데에 맞춘다 */
+function placeOnCursorDisplay(win: BrowserWindow): void {
+  const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+  const width = Math.min(1280, workArea.width)
+  const height = Math.min(820, workArea.height)
+  win.setBounds({
+    x: Math.round(workArea.x + (workArea.width - width) / 2),
+    y: Math.round(workArea.y + (workArea.height - height) / 2),
+    width,
+    height
+  })
 }
 
 /** RELAY_SMOKE=1: 창을 띄우지 않고 렌더러 로드·preload IPC를 확인한 뒤 결과를 출력하고 종료 */
@@ -83,7 +105,12 @@ app.whenReady().then(async () => {
     setTimeout(() => void explorer.refresh().finally(() => explorer.startWatch()), process.env['RELAY_SMOKE'] ? 0 : 1500)
   createWindow()
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    // Dock 아이콘 클릭: 창이 없으면 새로 만들고, 있으면 커서 모니터로 옮겨 앞으로
+    const [win] = BrowserWindow.getAllWindows()
+    if (!win) return createWindow()
+    placeOnCursorDisplay(win)
+    win.show()
+    win.focus()
   })
 })
 

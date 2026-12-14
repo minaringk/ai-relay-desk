@@ -1,6 +1,37 @@
+# 의존성 / 빌드 산출물
 node_modules/
 out/
 dist/
 release/
-.env*
+coverage/
+*.tsbuildinfo
+
+# 비밀 값 — 키·토큰은 절대 커밋하지 않음 (앱은 safeStorage로만 저장)
+.env
+.env.*
+*.env
+secrets*.json
+*.enc.json
+*.pem
+*.key
+*.p12
+*.mobileprovision
+*.provisionprofile
+
+# 로컬 데이터베이스 (작업·탐색기 캐시)
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.db
+
+# 로그
+*.log
+npm-debug.log*
+
+# OS / 에디터
+.DS_Store
+.AppleDouble
+.vscode/
+.idea/
+*.swp

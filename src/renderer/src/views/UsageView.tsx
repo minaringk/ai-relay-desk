@@ -4,7 +4,7 @@ import { api, usage, type ProviderStatus, type UsageRow } from '../api'
 import { Meter, shortGroup, useLimits } from '../components/QuotaPanel'
 import { fmtTokens, fmtUntil, modelColor, modelLabel } from '../util'
 
-const SOURCE_NOTE = { 'claude-stream': 'Claude 실행 결과에서 갱신', 'codex-session': 'codex 세션 기록에서 읽음', 'agy-usage': 'agy usage 조회' } as const
+const SOURCE_NOTE = { 'claude-stream': 'Claude 실행 결과에서 갱신', 'codex-session': 'codex 세션 기록에서 읽음', 'agy-usage': 'agy usage 조회', 'copilot-api': 'GitHub 계정 정보(gh)에서 조회' } as const
 
 /** 구독 계정별 남은 사용량 (5시간·주간 창) */
 function LimitsSection({ providers }: { providers: ProviderStatus[] }) {

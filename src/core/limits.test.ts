@@ -125,5 +125,34 @@ describe('여러 계정: CLI별 설정 폴더 환경 변수', () => {
     expect(accountEnv('cli-codex', '/b')).toEqual({ CODEX_HOME: '/b' })
     expect(accountEnv('cli-claude')).toEqual({})
     expect(Object.keys(CONFIG_DIR_ENV)).toHaveLength(4)
+    expect(accountEnv('cli-cursor', '/x')).toEqual({})
+  })
+})
+
+describe('Copilot 월간 한도', () => {
+  it('copilot_internal/user → Chat·Premium 월간 사용률, 무제한·0 한도·자동 완성은 뺌', async () => {
+    const { parseCopilotUser } = await import('./limits')
+    const r = parseCopilotUser({
+      login: 'me',
+      copilot_plan: 'individual',
+      access_type_sku: 'free_limited_copilot',
+      quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+      quota_snapshots: {
+        chat: { entitlement: 200, remaining: 150, percent_remaining: 75, unlimited: false },
+        completions: { entitlement: 2000, remaining: 1978, percent_remaining: 98.9, unlimited: false },
+        premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 0, unlimited: false }
+      }
+    })
+    expect(r.groups.map((g) => [g.name, g.windows[0].usedPct])).toEqual([
+      ['Chat', 25],
+      ['Completions', 1.1]
+    ])
+    expect(r.groups[0].windows[0]).toMatchObject({ key: 'monthly', label: '월간', resetsAt: Date.parse('2027-01-01T00:00:00Z'), status: 'ok' })
+    expect(r.plan).toBe('Free')
+    expect(r.login).toBe('me')
+    expect(parseCopilotUser({ quota_snapshots: { chat: { unlimited: true, entitlement: 0 } } }).groups).toEqual([])
+    const { copilotPlanLabel } = await import('./limits')
+    expect(copilotPlanLabel('individual', 'monthly_subscriber')).toBe('Pro')
+    expect(copilotPlanLabel('business', 'x')).toBe('Business')
   })
 })

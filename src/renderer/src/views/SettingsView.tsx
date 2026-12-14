@@ -22,6 +22,8 @@ const TYPE_LABEL: Record<ProviderType, string> = {
   'cli-codex': 'CLI · codex exec',
   'cli-gemini': 'CLI · gemini -p',
   'cli-antigravity': 'CLI · agy -p',
+  'cli-cursor': 'CLI · cursor-agent -p',
+  'cli-copilot': 'CLI · copilot -p',
   mock: 'Mock'
 }
 
@@ -490,6 +492,18 @@ const COMMAND_HELP: Record<string, Record<CommandPolicy, string>> = {
     allowlist: 'gemini는 허용 목록을 지원하지 않아 "끔"과 같습니다.',
     all: '모든 도구를 승인 없이 실행합니다 (yolo).'
   },
+  'cli-cursor': {
+    ask: '아직 지원하지 않아 "끔"과 같습니다.',
+    off: '파일 편집은 하고, 셸 명령은 실행하지 않습니다 (Cursor 기본 동작).',
+    allowlist: 'Cursor는 허용 목록을 지원하지 않아 "끔"과 같습니다.',
+    all: '모든 명령을 승인 없이 실행합니다 (--force).'
+  },
+  'cli-copilot': {
+    ask: '아직 지원하지 않아 "끔"과 같습니다.',
+    off: '파일 편집만 합니다. 셸 명령은 거부됩니다 (읽기 전용 명령은 Copilot이 그냥 실행할 수 있음).',
+    allowlist: '아래에 적은 명령만 승인 없이 실행합니다 (--allow-tool shell(...)). 나머지는 거부됩니다.',
+    all: '모든 도구를 승인 없이 실행합니다 (--allow-all-tools).'
+  },
   'cli-antigravity': {
     ask: '아직 지원하지 않아 "끔"과 같습니다.',
     off: '파일 편집만 승인 없이 합니다 (accept-edits).',
@@ -510,7 +524,7 @@ function CommandPolicyField({ cfg, onPatch }: { cfg: ProviderConfig; onPatch: (p
         <select value={policy} onChange={(e) => onPatch({ commands: e.target.value as CommandPolicy })}>
           {cfg.type === 'cli-claude' && <option value="ask">물어보기 (추천)</option>}
           <option value="off">끔 (파일 편집만)</option>
-          {cfg.type === 'cli-claude' && <option value="allowlist">허용 목록만</option>}
+          {(cfg.type === 'cli-claude' || cfg.type === 'cli-copilot') && <option value="allowlist">허용 목록만</option>}
           <option value="all">모두 허용 (위험)</option>
         </select>
       </label>

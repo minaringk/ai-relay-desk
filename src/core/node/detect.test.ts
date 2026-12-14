@@ -81,3 +81,12 @@ describe('agy (Antigravity)', () => {
     expect(g('claude-cli:opus')).toBe('claude-cli')
   })
 })
+
+describe('Cursor 로그인 상태', () => {
+  it('parseCursorStatus', async () => {
+    const { parseCursorStatus } = await import('./detect')
+    expect(parseCursorStatus('Not logged in')).toEqual({ loggedIn: false, detail: '로그인 안 됨 (cursor-agent login)' })
+    expect(parseCursorStatus('\n ✓ Logged in as me@example.com\n')).toEqual({ loggedIn: true, detail: 'me@example.com' })
+    expect(parseCursorStatus('')).toEqual({})
+  })
+})

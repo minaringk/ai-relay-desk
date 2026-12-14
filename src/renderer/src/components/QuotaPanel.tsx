@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw, RotateCcw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, type AccountLimits, type LimitWindow, type ProviderStatus } from '../api'
 import { fmtUntil } from '../util'
@@ -27,14 +27,20 @@ export function Meter({ w }: { w?: LimitWindow }) {
 }
 
 /** 남은 양을 알 수 있는 CLI 종류 */
-const LIMIT_TYPES = ['cli-claude', 'cli-codex', 'cli-antigravity']
+const LIMIT_TYPES = ['cli-claude', 'cli-codex', 'cli-antigravity', 'cli-copilot']
 
 /** 사이드바 하단: 계정별 남은 양 (Orca처럼 한눈에) */
 export function QuotaPanel({ providers, onOpen }: { providers: ProviderStatus[]; onOpen: () => void }) {
   const [limits, refresh] = useLimits()
   const [busy, setBusy] = useState(false)
   const [probing, setProbing] = useState<string>()
-  const label = (id: string) => providers.find((p) => p.id === id)?.label.replace(/\s*\(.*\)$/, '').replace(/\s+CLI$/, '') ?? id
+  // 초기화까지 남은 시간이 흐르도록 1분마다 다시 그림
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(t)
+  }, [])
+  const label = (id: string) => providers.find((p) => p.id === id)?.label.replace(/\s*\(.*\)$/, '').replace(/\s+CLI$/, '').replace(/^GitHub /, '') ?? id
   const rows = limits
     .map((l) => {
       // 모델군이 여러 개(agy)면 각 모델군의 가장 빡빡한 창을 보여 준다
@@ -74,11 +80,18 @@ export function QuotaPanel({ providers, onOpen }: { providers: ProviderStatus[];
               <div className="q-name">
                 <span className="n">
                   {label(l.providerId)}
+                  {l.source === 'copilot-api' && l.plan && <span className="plan-tag">{l.plan}</span>}
                   {g.name && <span className="muted"> · {shortGroup(g.name)}</span>}
                 </span>
                 <span className={`v ${level(g.w)}`}>{g.w.usedPct === undefined ? g.w.label : `${g.w.label} ${Math.round(100 - g.w.usedPct)}% 남음`}</span>
               </div>
               <Meter w={g.w} />
+              {g.w.resetsAt && !g.w.disabled && (
+                <div className={`q-reset ${level(g.w) === 'out' ? 'out' : ''}`} title={new Date(g.w.resetsAt).toLocaleString()}>
+                  <RotateCcw className="ico" />
+                  {fmtUntil(g.w.resetsAt, now)} 초기화
+                </div>
+              )}
             </div>
           ))}
         </div>

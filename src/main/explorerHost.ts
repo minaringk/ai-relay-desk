@@ -3,6 +3,7 @@
 import { BrowserWindow, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { ExplorerIndex } from '../core/explorer/indexer'
@@ -14,12 +15,14 @@ import { defaultGeminiRoot, geminiSource } from '../core/explorer/sources/gemini
 import { collectGit, parseGitStatus, type GitStatusSummary } from '../core/explorer/sources/git'
 import { collectOrca, ORCA_BIN, parseOrcaRead } from '../core/explorer/sources/orca'
 import { resumeCommand, terminalScript } from '../core/explorer/open'
+import { mainRepoOf } from '../core/node/worktree'
 import { buildImportTranscript, canTakeOver } from '../core/explorer/takeover'
 import {
   EXPLORER_SOURCES,
   type ExplorerItem,
   type ExplorerMessage,
   type ExplorerQuery,
+  type ExplorerRow,
   type ExplorerSource,
   type ExplorerWarning,
   type RefreshReport
@@ -27,6 +30,13 @@ import {
 import type { FlowType, Task, TaskConfig } from '../core/types'
 import type { EngineHost } from './engineHost'
 import type { Services } from './services'
+
+export interface SearchHit {
+  item: ExplorerRow
+  /** 본문에서 일치한 횟수 (0이면 제목·첫 메시지·폴더에서만 일치) */
+  count: number
+  matches: { role: ExplorerMessage['role']; timestamp?: number; before: string; match: string; after: string }[]
+}
 
 const FILE_SOURCES = ['claude', 'codex', 'gemini'] as const
 type FileSourceName = (typeof FILE_SOURCES)[number]
@@ -207,6 +217,67 @@ export class ExplorerHost {
     return { rows: this.index.query(q, this.enabledSources()), projects: this.index.projects(this.enabledSources()) }
   }
 
+  /**
+   * 세션 본문 전체 검색 (읽기 전용). 원본 파일을 먼저 문자열로 훑어 후보를 거르고, 후보만 대화로 풀어서
+   * 일치한 메시지 주변을 잘라 보여 준다. 비밀 값은 가린다. 최근 활동 순, 최대 limit개.
+   */
+  async search(input: { text: string; sources?: ExplorerSource[]; project?: string; limit?: number }): Promise<{ hits: SearchHit[]; scanned: number; truncated: boolean; ms: number }> {
+    const t0 = Date.now()
+    const text = String(input.text ?? '').trim()
+    if ([...text].length < 2) throw new Error('두 글자 이상 입력하세요.')
+    const needle = text.toLowerCase()
+    const limit = Math.min(Math.max(input.limit ?? 40, 1), 200)
+    const rows = this.index.query({ sources: input.sources, project: input.project, limit: 5000 }, this.enabledSources()).filter((r) => r.kind === 'session' || r.kind === 'agent' || r.kind === 'task')
+    const hits: SearchHit[] = []
+    let scanned = 0
+    let truncated = false
+    for (const item of rows) {
+      if (hits.length >= limit || Date.now() - t0 > 15_000) {
+        truncated = true
+        break
+      }
+      scanned++
+      const meta = [item.title, item.firstMessage, item.project, item.branch].filter(Boolean).join('\n').toLowerCase()
+      let messages: ExplorerMessage[] = []
+      try {
+        if ((FILE_SOURCES as readonly string[]).includes(item.source)) {
+          if (!item.filePath || !existsSync(item.filePath)) continue
+          if (statSync(item.filePath).size > 200 * 1024 * 1024) continue
+          const raw = (await readFile(item.filePath, 'utf8')).toLowerCase()
+          if (!raw.includes(needle) && !meta.includes(needle)) continue
+          messages = await this.fileSource(item.source as FileSourceName).readMessages(item)
+        } else if (item.source === 'app') {
+          messages = this.engine.store.listItems(item.nativeId).map((i) => ({ role: i.kind === 'user' ? 'user' : i.kind === 'assistant' ? 'assistant' : 'system', text: i.content, timestamp: i.createdAt, model: i.model }))
+        } else if (!meta.includes(needle)) continue // Orca 에이전트: 본문 조회가 느려서 제목·첫 메시지만
+      } catch {
+        continue
+      }
+      const matches: SearchHit['matches'] = []
+      let count = 0
+      for (const m of messages) {
+        const low = m.text.toLowerCase()
+        let i = low.indexOf(needle)
+        if (i < 0) continue
+        while (i >= 0) {
+          count++
+          if (matches.length < 3) {
+            const s = Math.max(0, i - 70)
+            const e = Math.min(m.text.length, i + needle.length + 110)
+            matches.push({ role: m.role, timestamp: m.timestamp, before: (s > 0 ? '…' : '') + m.text.slice(s, i), match: m.text.slice(i, i + needle.length), after: m.text.slice(i + needle.length, e) + (e < m.text.length ? '…' : '') })
+          }
+          i = low.indexOf(needle, i + needle.length)
+        }
+      }
+      if (!count && !meta.includes(needle)) continue
+      hits.push({
+        item,
+        count,
+        matches: matches.map((m) => ({ ...m, before: redactSecrets(m.before).replace(/\s+/g, ' '), match: m.match, after: redactSecrets(m.after).replace(/\s+/g, ' ') }))
+      })
+    }
+    return { hits, scanned, truncated, ms: Date.now() - t0 }
+  }
+
   /** 읽기 전용 뷰어: 대화 본문 (비밀 값은 가린 뒤 렌더러로) */
   async messages(id: string): Promise<{ item: ExplorerItem; messages: ExplorerMessage[]; note?: string }> {
     const item = this.mustItem(id)
@@ -254,15 +325,57 @@ export class ExplorerHost {
     return `${this.settings().terminalApp}에서 실행했습니다.`
   }
 
-  async openFolder(id: string, how: 'finder' | 'editor' | 'terminal'): Promise<void> {
+  async openFolder(id: string, how: 'finder' | 'editor' | 'terminal' | 'orca'): Promise<string | void> {
     const item = this.mustItem(id)
     const p = item.worktree ?? item.project
     if (!isDir(p)) throw new Error('폴더가 없습니다.')
+    if (how === 'orca') return this.openInOrca(p!)
     if (how === 'finder') {
       const err = await shell.openPath(p)
       if (err) throw new Error(err)
     } else if (how === 'editor') await execText('open', ['-a', this.settings().editorApp, p])
     else await this.openTerminal(p, '')
+  }
+
+  /** 작업 폴더(워크트리) 열기: Finder / 에디터 / 터미널 / Orca */
+  async openTaskFolder(taskId: string, how: 'finder' | 'editor' | 'terminal' | 'orca'): Promise<string> {
+    const t = this.engine.store.getTask(taskId)
+    const p = t?.worktree && !t.worktree.removedAt ? t.workdir ?? t.worktree.path : t?.workdir
+    if (!p || !isDir(p)) throw new Error('작업 폴더가 없습니다.')
+    if (how === 'orca') return this.openInOrca(p)
+    if (how === 'finder') {
+      const err = await shell.openPath(p)
+      if (err) throw new Error(err)
+    } else if (how === 'editor') await execText('open', ['-a', this.settings().editorApp, p])
+    else await this.openTerminal(p, '')
+    return ''
+  }
+
+  /**
+   * Orca에서 열기: 저장소를 Orca에 등록(이미 있으면 무시)하고 그 폴더(워크트리)에 터미널을 연다.
+   * git이 아닌 폴더는 폴더 프로젝트로 등록한다. Orca가 꺼져 있으면 켜고 한 번 더 시도한다.
+   */
+  async openInOrca(path: string): Promise<string> {
+    if (!existsSync(ORCA_BIN)) throw new Error('Orca가 설치되어 있지 않습니다 (/Applications/Orca.app).')
+    const main = await mainRepoOf(path)
+    const add = () => execText(ORCA_BIN, ['repo', 'add', '--path', main ?? path, ...(main ? [] : ['--kind', 'folder']), '--json'], undefined, 30_000).catch(() => '')
+    const open = () => execText(ORCA_BIN, ['terminal', 'create', '--worktree', `path:${path}`, '--title', 'Relay Desk', '--focus', '--json'], undefined, 30_000)
+    try {
+      await add()
+      await open()
+    } catch {
+      await execText(ORCA_BIN, ['open'], undefined, 60_000).catch(() => '')
+      await add()
+      try {
+        await open()
+      } catch (e) {
+        // 터미널을 못 열어도 워크트리는 보여 준다
+        await execText(ORCA_BIN, ['worktree', 'activate', '--worktree', `path:${path}`, '--json']).catch(() => '')
+        await execText('open', ['-a', 'Orca'])
+        return `Orca를 열었습니다. 터미널은 열지 못했습니다: ${String((e as Error).message).slice(0, 200)}`
+      }
+    }
+    return 'Orca에서 열었습니다.'
   }
 
   async openTerminal(cwd: string, command: string): Promise<void> {

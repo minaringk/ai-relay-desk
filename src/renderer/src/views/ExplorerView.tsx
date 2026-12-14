@@ -1,7 +1,7 @@
 import { AlertTriangle, Bot, GitBranch, ListChecks, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EXPLORER_SOURCES, SOURCE_LABEL, type ExplorerItem, type ExplorerMessage, type ExplorerRow, type ExplorerSource } from '@core/explorer/types'
-import { api, errMsg, explorer, type ExplorerEvent, type ExplorerStatus, type GitStatus, type ProviderStatus } from '../api'
+import { api, errMsg, explorer, type ExplorerEvent, type ExplorerStatus, type GitStatus, type ProviderStatus, type SearchHit } from '../api'
 import { ChainEditor } from '../components/ChainEditor'
 import { Markdown } from '../components/Markdown'
 import { Resizer, useStoredSize } from '../components/Resizer'
@@ -53,16 +53,38 @@ export function ExplorerView({ providers, defaultChain, openTask }: { providers:
   const [progress, setProgress] = useState('')
   const [showWarnings, setShowWarnings] = useState(false)
   const [limit, setLimit] = useState(400)
+  // 본문 검색: 세션 대화 내용 전체에서 찾기 (Enter로 실행)
+  const [deep, setDeep] = useState(false)
+  const [found, setFound] = useState<{ hits: SearchHit[]; scanned: number; truncated: boolean; ms: number; q: string }>()
+  const [searching, setSearching] = useState(false)
+  const [searchErr, setSearchErr] = useState('')
+  const runSearch = async () => {
+    const q = text.trim()
+    setSearchErr('')
+    if ([...q].length < 2) {
+      setSearchErr('두 글자 이상 입력하세요.')
+      return
+    }
+    setSearching(true)
+    try {
+      const r = await explorer.search({ text: q, sources: sources.length ? sources : undefined, project: project || undefined, limit: 60 })
+      setFound({ ...r, q })
+    } catch (e) {
+      setSearchErr(errMsg(e))
+    } finally {
+      setSearching(false)
+    }
+  }
   const reqId = useRef(0)
 
   const load = useCallback(async () => {
     const id = ++reqId.current
     const since = PERIODS.find((p) => p.id === period)!.ms
-    const r = await explorer.list({ text: text.trim() || undefined, sources: sources.length ? sources : undefined, project: project || undefined, since: since ? Date.now() - since : undefined })
+    const r = await explorer.list({ text: (deep ? '' : text.trim()) || undefined, sources: sources.length ? sources : undefined, project: project || undefined, since: since ? Date.now() - since : undefined })
     if (id !== reqId.current) return
     setRows(r.rows)
     setProjects(r.projects)
-  }, [text, sources, project, period])
+  }, [text, sources, project, period, deep])
 
   useEffect(() => {
     const t = setTimeout(() => void load(), text ? 200 : 0)
@@ -132,7 +154,31 @@ export function ExplorerView({ providers, defaultChain, openTask }: { providers:
         </div>
       )}
       <div className="toolbar" style={{ paddingTop: 10 }}>
-        <input type="search" placeholder="전체 텍스트 검색 (제목·메시지·경로·브랜치·모델)" value={text} onChange={(e) => setText(e.target.value)} />
+        <div className="seg" role="group" aria-label="검색 범위">
+          <button className={!deep ? 'on' : ''} onClick={() => setDeep(false)} title="제목·첫 메시지·경로·브랜치·모델에서 바로 찾기">
+            목록
+          </button>
+          <button className={deep ? 'on' : ''} onClick={() => setDeep(true)} title="세션 대화 본문 전체에서 찾기 (Enter)">
+            본문
+          </button>
+        </div>
+        <input
+          type="search"
+          placeholder={deep ? '대화 본문 전체에서 찾기 — Enter' : '목록 필터 (제목·첫 메시지·경로·브랜치·모델)'}
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value)
+            if (!e.target.value) setFound(undefined)
+          }}
+          onKeyDown={(e) => {
+            if (deep && e.key === 'Enter' && !e.nativeEvent.isComposing) void runSearch()
+          }}
+        />
+        {deep && (
+          <button className="btn small primary" disabled={searching} onClick={() => void runSearch()}>
+            {searching ? '찾는 중…' : '찾기'}
+          </button>
+        )}
         {EXPLORER_SOURCES.filter((s) => enabled.includes(s)).map((s) => (
           <button key={s} className={`chip-toggle ${sources.includes(s) ? 'on' : ''}`} onClick={() => toggleSource(s)}>
             {SOURCE_LABEL[s]} <span className="muted">{status?.counts[s] ?? 0}</span>
@@ -159,6 +205,9 @@ export function ExplorerView({ providers, defaultChain, openTask }: { providers:
       </div>
       <div className={`explorer-body ${selected ? 'with-detail' : ''}`} style={selected ? { gridTemplateColumns: `minmax(0, 1fr) ${detailW}px` } : undefined}>
         <div className="ex-list">
+          {deep && (searchErr || found || searching) ? (
+            <SearchResults found={found} searching={searching} err={searchErr} selected={selected} onSelect={setSelected} />
+          ) : (
           <table className="ex">
             <colgroup>
               <col style={{ width: 62 }} />
@@ -200,7 +249,8 @@ export function ExplorerView({ providers, defaultChain, openTask }: { providers:
                 : rows.slice(0, limit).map((r) => <Row key={r.id} r={r} sel={selected?.id === r.id} onSelect={setSelected} />)}
             </tbody>
           </table>
-          {rows.length > limit && (
+          )}
+          {!(deep && (searchErr || found || searching)) && rows.length > limit && (
             <div style={{ padding: 12, textAlign: 'center' }}>
               <button className="btn small" onClick={() => setLimit(limit + 400)}>
                 더 보기 ({rows.length - limit}개 남음)
@@ -265,6 +315,10 @@ function Row({ r, sel, onSelect }: { r: ExplorerRow; sel: boolean; onSelect: (r:
 }
 
 function Detail({ row, providers, defaultChain, onClose, openTask, resizer }: { row: ExplorerRow; providers: ProviderStatus[]; defaultChain: string[]; onClose: () => void; openTask: (id: string) => void; resizer?: ReactNode }) {
+  const [orcaOk, setOrcaOk] = useState(false)
+  useEffect(() => {
+    void explorer.orcaInstalled().then(setOrcaOk).catch(() => undefined)
+  }, [])
   const [msgs, setMsgs] = useState<ExplorerMessage[] | null>(null)
   const [note, setNote] = useState('')
   const [err, setErr] = useState('')
@@ -370,6 +424,11 @@ function Detail({ row, providers, defaultChain, onClose, openTask, resizer }: { 
               <button className="btn small ghost" onClick={() => act(() => explorer.openFolder(row.id, 'terminal'))}>
                 터미널
               </button>
+              {row.source !== 'orca' && orcaOk && (
+                <button className="btn small ghost" title="Orca에 저장소를 등록하고 이 폴더에 터미널을 엽니다" onClick={() => act(() => explorer.openFolder(row.id, 'orca'))}>
+                  Orca에서 열기
+                </button>
+              )}
             </>
           )}
         </div>
@@ -481,6 +540,42 @@ function TakeoverDialog({ item, providers, defaultChain, onClose, onDone }: { it
           </button>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** 본문 검색 결과: 세션마다 일치 횟수와 앞뒤 문맥 */
+function SearchResults({ found, searching, err, selected, onSelect }: { found?: { hits: SearchHit[]; scanned: number; truncated: boolean; ms: number; q: string }; searching: boolean; err: string; selected: ExplorerRow | null; onSelect: (r: ExplorerRow) => void }) {
+  if (err) return <div className="errors" style={{ margin: 12 }}>{err}</div>
+  if (!found) return <div className="muted" style={{ padding: 30, textAlign: 'center' }}>{searching ? '세션 본문을 찾는 중…' : ''}</div>
+  return (
+    <div className="search-results">
+      <div className="muted small" style={{ padding: '8px 12px' }}>
+        “{found.q}” — 세션 {found.hits.length}개 일치 · {found.scanned}개 확인 · {(found.ms / 1000).toFixed(1)}초{found.truncated ? ' · 결과가 많아 일부만 표시 (필터로 좁혀 보세요)' : ''}
+        {searching && ' · 다시 찾는 중…'}
+      </div>
+      {found.hits.length === 0 && <div className="muted" style={{ padding: 30, textAlign: 'center' }}>일치하는 세션이 없습니다.</div>}
+      {found.hits.map((h) => (
+        <button key={h.item.id} className={`hit ${selected?.id === h.item.id ? 'sel' : ''}`} onClick={() => onSelect(h.item)}>
+          <div className="hit-head">
+            <span className="src" style={{ color: SOURCE_COLOR[h.item.source] }}>{SOURCE_LABEL[h.item.source]}</span>
+            <strong className="t">{h.item.title || h.item.firstMessage || h.item.nativeId}</strong>
+            <span className="muted small mono">{h.count ? `${h.count}회` : '제목·경로'}</span>
+          </div>
+          <div className="muted small">
+            {h.item.project ? shortPath(h.item.project) : ''}
+            {h.item.lastActivity ? ` · ${new Date(h.item.lastActivity).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}
+          </div>
+          {h.matches.map((m, i) => (
+            <div key={i} className="snip small">
+              <span className="role">{m.role === 'user' ? '사용자' : m.role === 'assistant' ? 'AI' : m.role === 'tool' ? '도구' : '시스템'}</span>
+              {m.before}
+              <mark>{m.match}</mark>
+              {m.after}
+            </div>
+          ))}
+        </button>
+      ))}
     </div>
   )
 }

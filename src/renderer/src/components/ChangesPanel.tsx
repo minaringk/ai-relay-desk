@@ -1,0 +1,220 @@
+import { ChevronLeft, ExternalLink, FolderOpen, GitBranch, RefreshCw, SquareTerminal, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { errMsg, explorer, tasks, type DiffFile, type TaskChanges, type TaskWithRun } from '../api'
+
+const STATUS_LABEL: Record<DiffFile['status'], string> = { A: '추가', M: '수정', D: '삭제', '?': '새 파일' }
+
+/** 작업의 변경 사항: 워크트리면 만든 시점 대비, 아니면 작업 폴더 저장소의 HEAD 대비 */
+export function ChangesPanel({ task, onCount }: { task: TaskWithRun; onCount?: (n: number) => void }) {
+  const [data, setData] = useState<TaskChanges>()
+  const [err, setErr] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [file, setFile] = useState<string>()
+  const [diff, setDiff] = useState<string>()
+  const [msg, setMsg] = useState('')
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const [orca, setOrca] = useState(false)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setErr('')
+    try {
+      const d = await tasks.changes(task.id)
+      setData(d)
+      onCount?.(d.files.length)
+    } catch (e) {
+      setErr(errMsg(e))
+    } finally {
+      setLoading(false)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [task.id])
+
+  // 처음, 실행이 끝날 때마다, 실행 중에는 10초마다 갱신
+  useEffect(() => {
+    void load()
+  }, [load, task.status, task.updatedAt])
+  useEffect(() => {
+    if (!task.running) return
+    const t = setInterval(() => void load(), 10_000)
+    return () => clearInterval(t)
+  }, [task.running, load])
+  useEffect(() => {
+    void explorer.orcaInstalled().then(setOrca).catch(() => setOrca(false))
+  }, [])
+
+  const openFile = async (p: string) => {
+    setFile(p)
+    setDiff(undefined)
+    try {
+      setDiff(await tasks.fileDiff(task.id, p))
+    } catch (e) {
+      setDiff(`(diff를 읽지 못했습니다: ${errMsg(e)})`)
+    }
+  }
+  const open = async (how: 'finder' | 'editor' | 'terminal' | 'orca') => {
+    setMsg('')
+    try {
+      const r = await tasks.openFolder(task.id, how)
+      if (r) setMsg(r)
+    } catch (e) {
+      setMsg(errMsg(e))
+    }
+  }
+
+  const wt = task.worktree
+  const live = wt && !wt.removedAt
+  const total = data?.files.reduce((a, f) => ({ add: a.add + f.add, del: a.del + f.del }), { add: 0, del: 0 })
+
+  if (file)
+    return (
+      <div className="changes">
+        <div className="changes-head">
+          <button className="icon-btn" title="목록으로" onClick={() => setFile(undefined)}>
+            <ChevronLeft className="ico" />
+          </button>
+          <span className="mono small path" title={file}>
+            {file}
+          </span>
+        </div>
+        <DiffView text={diff} />
+      </div>
+    )
+
+  return (
+    <div className="changes">
+      {task.workdir && (
+        <div className="changes-meta">
+          {live ? (
+            <div className="row small" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <GitBranch className="ico" />
+              <span className="mono">{wt.branch}</span>
+              <span className="muted">← {wt.baseBranch || '기준'} @ {wt.baseCommit.slice(0, 7)}</span>
+            </div>
+          ) : wt?.removedAt ? (
+            <div className="muted small">워크트리를 지웠습니다. 브랜치 <span className="mono">{wt.branch}</span>는 남아 있을 수 있습니다.</div>
+          ) : data?.git ? (
+            <div className="muted small">워크트리 없이 원본 폴더에서 실행 — 저장소의 현재 커밋(HEAD) 대비 변경입니다. 다른 사람·작업의 변경도 섞여 보일 수 있습니다.</div>
+          ) : null}
+          <div className="muted small mono path" title={task.workdir}>
+            {task.workdir}
+          </div>
+          {!(wt?.removedAt) && (
+            <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+              {orca && (
+                <button className="btn small" title="Orca에 저장소를 등록하고 이 폴더에 터미널을 엽니다" onClick={() => open('orca')}>
+                  <ExternalLink className="ico" /> Orca에서 열기
+                </button>
+              )}
+              <button className="btn small ghost" title="터미널" onClick={() => open('terminal')}>
+                <SquareTerminal className="ico" />
+              </button>
+              <button className="btn small ghost" title="Finder" onClick={() => open('finder')}>
+                <FolderOpen className="ico" />
+              </button>
+              <button className="btn small ghost" title="에디터" onClick={() => open('editor')}>
+                에디터
+              </button>
+            </div>
+          )}
+          {msg && <div className="small muted">{msg}</div>}
+        </div>
+      )}
+
+      <div className="changes-head">
+        <strong className="small">{data ? `파일 ${data.files.length}개` : '변경 사항'}</strong>
+        {total && data!.files.length > 0 && (
+          <span className="mono small">
+            <span className="add">+{total.add}</span> <span className="del">−{total.del}</span>
+          </span>
+        )}
+        <div style={{ flex: 1 }} />
+        <button className="icon-btn" title="새로고침" disabled={loading} onClick={() => void load()}>
+          <RefreshCw className="ico" style={loading ? { animation: 'spin 1s linear infinite' } : undefined} />
+        </button>
+      </div>
+      {err && <div className="errors small">{err}</div>}
+      {!task.workdir && <div className="muted small">작업 폴더가 없는 작업입니다.</div>}
+      {data && !data.git && task.workdir && <div className="muted small">git 저장소가 아니라 변경 사항을 보여 줄 수 없습니다.</div>}
+      {data?.git && data.files.length === 0 && <div className="muted small">아직 바뀐 파일이 없습니다.</div>}
+      <div className="file-list">
+        {data?.files.map((f) => (
+          <button key={f.path} className="file-row" onClick={() => openFile(f.path)} title={`${STATUS_LABEL[f.status]} · ${f.path}`}>
+            <span className={`st st-${f.status === '?' ? 'N' : f.status}`}>{f.status === '?' ? 'N' : f.status}</span>
+            <span className="mono name">{f.path}</span>
+            <span className="mono small">
+              {f.binary ? <span className="muted">bin</span> : <>
+                {f.add > 0 && <span className="add">+{f.add}</span>} {f.del > 0 && <span className="del">−{f.del}</span>}
+              </>}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {live && (
+        <div className="changes-foot">
+          <div className="muted small">
+            반영하려면 원본 저장소에서 <span className="mono">git merge {wt.branch}</span> (에이전트가 커밋하지 않았다면 워크트리에서 먼저 커밋).
+          </div>
+          {!confirmRemove ? (
+            <button className="btn small ghost" disabled={task.running} onClick={() => setConfirmRemove(true)}>
+              <Trash2 className="ico" /> 워크트리 정리…
+            </button>
+          ) : (
+            <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+              <span className="small">커밋 안 한 변경은 사라집니다.</span>
+              <button className="btn small" onClick={() => setConfirmRemove(false)}>
+                취소
+              </button>
+              <button
+                className="btn small"
+                onClick={async () => {
+                  try {
+                    await tasks.removeWorktree(task.id, false)
+                    setConfirmRemove(false)
+                  } catch (e) {
+                    setMsg(errMsg(e))
+                  }
+                }}
+              >
+                폴더만 지우기 (브랜치 유지)
+              </button>
+              <button
+                className="btn small danger"
+                onClick={async () => {
+                  try {
+                    await tasks.removeWorktree(task.id, true)
+                    setConfirmRemove(false)
+                  } catch (e) {
+                    setMsg(errMsg(e))
+                  }
+                }}
+              >
+                브랜치까지 삭제
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** unified diff 색칠 */
+export function DiffView({ text }: { text?: string }) {
+  if (text === undefined) return <div className="muted small">불러오는 중…</div>
+  if (!text.trim()) return <div className="muted small">내용 차이가 없습니다 (권한·이진 파일 변경일 수 있음).</div>
+  const lines = text.split('\n')
+  return (
+    <pre className="diff mono">
+      {lines.map((l, i) => {
+        const cls = l.startsWith('@@') ? 'hunk' : l.startsWith('+++') || l.startsWith('---') || l.startsWith('diff ') || l.startsWith('index ') || l.startsWith('new file') || l.startsWith('deleted file') ? 'meta' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : ''
+        return (
+          <div key={i} className={cls}>
+            {l || ' '}
+          </div>
+        )
+      })}
+    </pre>
+  )
+}

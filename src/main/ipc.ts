@@ -1,5 +1,7 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { ORCA_BIN } from '../core/explorer/sources/orca'
+import { createTaskWorktree, fileDiff, listChanges, removeTaskWorktree, repoInfo } from '../core/node/worktree'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FaultRule } from '../core/providers/faults'
@@ -10,7 +12,7 @@ import { estimateCost } from '../core/pricing'
 import type { ChatMessage, RoleName, Settings, TaskConfig } from '../core/types'
 import type { EngineHost } from './engineHost'
 import type { ExplorerHost, TakeoverInput } from './explorerHost'
-import type { ExplorerQuery } from '../core/explorer/types'
+import type { ExplorerQuery, ExplorerSource } from '../core/explorer/types'
 import { parseModelRef } from '../core/types'
 import type { Services } from './services'
 
@@ -150,10 +152,44 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     return { task: { ...task, running: engine.isRunning(id) }, items: store.listItems(id), usage, cost, queue: engine.getQueue(id) }
   })
   ipcMain.handle('tasks:validate', (_e, config: TaskConfig, workdir?: string) => validateTaskConfig(config, workdir))
-  ipcMain.handle('tasks:create', (_e, input: { title?: string; goal: string; workdir?: string; config: TaskConfig }) => {
+  ipcMain.handle('tasks:create', async (_e, input: { title?: string; goal: string; workdir?: string; config: TaskConfig; isolate?: boolean }) => {
     const v = validateTaskConfig(input.config, input.workdir)
     if (v.errors.length) throw new Error(v.errors.join('\n'))
-    return engine.createTask(input)
+    const { isolate, ...rest } = input
+    // 작업 전용 git 워크트리: 원본 폴더는 그대로 두고 새 브랜치에서 일한다
+    if (isolate && input.workdir) {
+      const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root: join(s.dataDir, 'worktrees'), id: crypto.randomUUID(), title: input.title || input.goal })
+      return engine.createTask({ ...rest, workdir, worktree: info })
+    }
+    return engine.createTask(rest)
+  })
+  ipcMain.handle('tasks:repoInfo', (_e, dir: string) => repoInfo(String(dir ?? '')))
+  /** 변경 사항: 워크트리면 만든 시점 대비, 아니면 작업 폴더 저장소의 HEAD 대비 */
+  const diffTarget = async (id: string) => {
+    const t = store.getTask(id)
+    if (!t) throw new Error('작업이 없습니다.')
+    if (t.worktree && !t.worktree.removedAt) return { dir: t.worktree.path, base: t.worktree.baseCommit, task: t }
+    const repo = t.workdir ? await repoInfo(t.workdir) : undefined
+    return repo ? { dir: repo.root, base: 'HEAD', task: t } : { task: t }
+  }
+  ipcMain.handle('tasks:changes', async (_e, id: string) => {
+    const d = await diffTarget(String(id))
+    if (!d.dir) return { git: false, files: [] }
+    return { git: true, dir: d.dir, base: d.base, worktree: d.task.worktree, files: await listChanges(d.dir, d.base) }
+  })
+  ipcMain.handle('tasks:fileDiff', async (_e, id: string, file: string) => {
+    const d = await diffTarget(String(id))
+    if (!d.dir) throw new Error('git 저장소가 아닙니다.')
+    return redactSecrets(await fileDiff(d.dir, String(file), d.base))
+  })
+  ipcMain.handle('tasks:removeWorktree', async (_e, id: string, deleteBranch: boolean) => {
+    const t = store.getTask(String(id))
+    if (!t?.worktree || t.worktree.removedAt) throw new Error('이 작업에는 워크트리가 없습니다.')
+    if (engine.isRunning(t.id)) throw new Error('실행 중에는 워크트리를 지울 수 없습니다. 먼저 중지하세요.')
+    await removeTaskWorktree(t.worktree, !!deleteBranch)
+    const nt = store.updateTask(t.id, { worktree: { ...t.worktree, removedAt: Date.now() } })
+    broadcast('engine:event', { type: 'task', task: nt })
+    return nt
   })
   // 실행 중이면 대기열에 넣고, 아니면 바로 보낸다 (text 없으면 대기열만 이어서 보냄)
   ipcMain.handle('tasks:send', (_e, id: string, text?: string) => {
@@ -207,9 +243,12 @@ export function registerExplorerIpc(s: Services, ex: ExplorerHost): void {
   ipcMain.handle('explorer:list', (_e, q: ExplorerQuery) => ex.list(q ?? {}))
   ipcMain.handle('explorer:refresh', () => ex.refresh().then(() => ex.status()))
   ipcMain.handle('explorer:messages', (_e, id: string) => ex.messages(id))
+  ipcMain.handle('explorer:search', (_e, input: { text: string; sources?: ExplorerSource[]; project?: string; limit?: number }) => ex.search(input ?? { text: '' }))
   ipcMain.handle('explorer:gitStatus', (_e, id: string) => ex.gitStatus(id))
   ipcMain.handle('explorer:openOriginal', (_e, id: string) => ex.openOriginal(id))
-  ipcMain.handle('explorer:openFolder', (_e, id: string, how: 'finder' | 'editor' | 'terminal') => ex.openFolder(id, how))
+  ipcMain.handle('explorer:openFolder', (_e, id: string, how: 'finder' | 'editor' | 'terminal' | 'orca') => ex.openFolder(id, how))
+  ipcMain.handle('tasks:openFolder', (_e, id: string, how: 'finder' | 'editor' | 'terminal' | 'orca') => ex.openTaskFolder(String(id), how))
+  ipcMain.handle('explorer:orcaInstalled', () => existsSync(ORCA_BIN))
   ipcMain.handle('explorer:takeover', (_e, input: TakeoverInput) => ex.takeover(input))
   ipcMain.handle('explorer:clearCache', () => ex.clearCache().then(() => ex.status()))
   s.settingsListeners.push(() => ex.startWatch())

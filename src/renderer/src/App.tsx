@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, tasks, type EngineEvent, type ProviderStatus, type TaskWithRun } from './api'
-import { BarChart3, FolderSearch, MessageSquare, Plus, Settings2 } from 'lucide-react'
+import { BarChart3, FolderSearch, LayoutList, MessageSquare, Plus, Settings2 } from 'lucide-react'
 import { ApprovalModal } from './components/ApprovalModal'
 import { QuotaPanel } from './components/QuotaPanel'
 import { Resizer, useStoredSize } from './components/Resizer'
 import { applyAccent } from './theme'
+import { BoardView } from './views/BoardView'
 import { ChatView } from './views/ChatView'
 import { ExplorerView } from './views/ExplorerView'
 import { NewTaskView } from './views/NewTaskView'
@@ -12,7 +13,7 @@ import { SettingsView } from './views/SettingsView'
 import { TaskView } from './views/TaskView'
 import { UsageView } from './views/UsageView'
 
-type View = { name: 'new' } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' } | { name: 'explorer' }
+type View = { name: 'new' } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' } | { name: 'explorer' } | { name: 'board' }
 
 const FLOW_NAME: Record<string, string> = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester', panel: 'Panel' }
 
@@ -95,6 +96,10 @@ export function App() {
           ))}
         </div>
         <nav className="sidebar-nav">
+          <button className={view.name === 'board' ? 'active' : ''} onClick={() => nav({ name: 'board' })}>
+            <LayoutList className="ico" /> 현황
+            {taskList.some((t) => t.running) && <span className="nav-badge mono">{taskList.filter((t) => t.running).length}</span>}
+          </button>
           <button className={view.name === 'explorer' ? 'active' : ''} onClick={() => nav({ name: 'explorer' })}>
             <FolderSearch className="ico" /> 탐색기
           </button>
@@ -126,6 +131,7 @@ export function App() {
         )}
         {view.name === 'chat' && <ChatView providers={providers} defaultModel={defaultChain.find((r) => providers.find((p) => p.id === r.split(':')[0])?.available)} />}
         {view.name === 'usage' && <UsageView providers={providers} />}
+        {view.name === 'board' && <BoardView list={taskList} providers={providers} openTask={(id) => nav({ name: 'task', id })} />}
         {view.name === 'explorer' && (
           <ExplorerView
             providers={providers}

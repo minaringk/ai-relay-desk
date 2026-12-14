@@ -3,7 +3,8 @@ import { BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { Engine, type EngineEvent } from '../core/engine'
 import { SqliteStore } from '../core/node/sqliteStore'
-import { gitDiffStat, runInWorkdir } from '../core/node/shell'
+import { runInWorkdir } from '../core/node/shell'
+import { diffStatSince } from '../core/node/worktree'
 import type { PermissionAnswer, PermissionQuestion } from '../core/node/permissionBroker'
 import type { Services } from './services'
 
@@ -50,7 +51,7 @@ export class EngineHost {
       },
       approveCommand: (r) => this.askApproval(r),
       runCommand: (cmd, cwd, signal) => runInWorkdir(cmd, cwd, cwd, signal),
-      gitDiffStat: (cwd) => gitDiffStat(cwd),
+      gitDiffStat: (cwd, base) => diffStatSince(cwd, base),
       quotaGroupOf: (ref) => s.quotaGroupOf(ref)
     })
     s.permissionAsk = (q, signal) => this.askTool(q, signal)

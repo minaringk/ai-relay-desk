@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { CliProvider, splitArgs } from './cli'
+import { claudeAllowRule, CliProvider, splitArgs, type CliOptions } from './cli'
 
 // 가짜 CLI: 받은 인자/stdin/cwd를 기록하고 FAKE_OUT 파일 내용을 stdout으로 출력
 let dir: string
@@ -28,11 +28,11 @@ process.stdin.on('end', () => {
   chmodSync(bin, 0o755)
 })
 
-function setup(type: 'cli-claude' | 'cli-codex' | 'cli-gemini' | 'cli-antigravity', lines: unknown[], env: Record<string, string> = {}, extraArgs?: string[]) {
+function setup(type: 'cli-claude' | 'cli-codex' | 'cli-gemini' | 'cli-antigravity', lines: unknown[], env: Record<string, string> = {}, extraArgs?: string[], perm: Pick<CliOptions, 'commands' | 'commandAllow'> = {}) {
   const out = join(dir, `${type}-${Math.random()}.out`)
   const log = join(dir, `${type}-${Math.random()}.log`)
   writeFileSync(out, lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n')
-  const p = new CliProvider({ id: type, label: type, type, bin, extraArgs, env: { FAKE_OUT: out, FAKE_LOG: log, ...env } })
+  const p = new CliProvider({ id: type, label: type, type, bin, extraArgs, ...perm, env: { FAKE_OUT: out, FAKE_LOG: log, ...env } })
   const seen = () => JSON.parse(readFileSync(log, 'utf8')) as { args: string[]; stdin: string; cwd: string }
   return { p, seen }
 }
@@ -214,5 +214,43 @@ describe('공통', () => {
   it('splitArgs', () => {
     expect(splitArgs(`--a b "c d" 'e f'`)).toEqual(['--a', 'b', 'c d', 'e f'])
     expect(splitArgs('')).toEqual([])
+  })
+})
+
+describe('셸 명령 실행 권한 (설정 → 명령 실행)', () => {
+  const ok = { type: 'result', subtype: 'success', result: 'x', usage: {} }
+  const run = async (type: Parameters<typeof setup>[0], perm: Parameters<typeof setup>[4], cwd: string | null = dir) => {
+    const lines = type === 'cli-antigravity' ? [{ event: 'result', result: { status: 'SUCCESS', response: 'x' } }] : type === 'cli-codex' ? [{ type: 'turn.completed', usage: {} }] : type === 'cli-gemini' ? [{ type: 'result', status: 'success' }] : [ok]
+    const { p, seen } = setup(type, lines, {}, undefined, perm)
+    await p.run(req(cwd ?? undefined), () => {}, new AbortController().signal)
+    return seen().args
+  }
+
+  it('claude 허용 목록: 명령 접두어 → Bash(...:*) 규칙, 규칙 형식은 그대로', async () => {
+    const a = await run('cli-claude', { commands: 'allowlist', commandAllow: ['npm run', 'git add', 'Bash(gh pr view:*)'] })
+    const i = a.indexOf('--allowedTools')
+    expect(a.slice(i + 1, i + 4)).toEqual(['Bash(npm run:*)', 'Bash(git add:*)', 'Bash(gh pr view:*)'])
+    expect(a).toContain('acceptEdits')
+    expect(claudeAllowRule('Read')).toBe('Read')
+    expect(claudeAllowRule('npx')).toBe('Bash(npx:*)')
+  })
+
+  it('모두 허용: CLI별 승인 없는 모드', async () => {
+    expect(await run('cli-claude', { commands: 'all' })).toEqual(expect.arrayContaining(['--permission-mode', 'bypassPermissions']))
+    const c = await run('cli-codex', { commands: 'all' })
+    expect(c).toContain('--dangerously-bypass-approvals-and-sandbox')
+    expect(c).not.toContain('-s')
+    expect(c[c.length - 1]).toBe('-')
+    expect(await run('cli-gemini', { commands: 'all' })).toEqual(expect.arrayContaining(['--approval-mode', 'yolo']))
+    expect(await run('cli-antigravity', { commands: 'all' })).toContain('--dangerously-skip-permissions')
+  })
+
+  it('작업 폴더가 없으면 설정과 무관하게 풀지 않음, 기본은 끔', async () => {
+    const a = await run('cli-claude', { commands: 'all' }, null)
+    expect(a).not.toContain('bypassPermissions')
+    expect(await run('cli-codex', { commands: 'all' }, null)).toEqual(expect.arrayContaining(['-s', 'read-only']))
+    const d = await run('cli-claude', {})
+    expect(d).not.toContain('--allowedTools')
+    expect(d).toContain('acceptEdits')
   })
 })

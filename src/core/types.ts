@@ -77,6 +77,15 @@ export interface ProviderConfig {
   models?: string[]
   /** CLI 전용: 추가 인자 (예: --skip-trust) */
   cliArgs?: string
+  /**
+   * CLI 전용: 작업 폴더가 있을 때 셸 명령 실행 권한.
+   *  - off(기본): 파일 편집만. claude·gemini는 명령이 거부되고, codex는 작업 폴더 샌드박스 안에서만 실행
+   *  - allowlist: commandAllow에 적은 명령만 승인 없이 실행 (claude만)
+   *  - all: 모든 명령을 승인 없이 실행 (샌드박스·확인 없음, 위험)
+   */
+  commands?: CommandPolicy
+  /** commands='allowlist'일 때 허용할 명령 접두어 (예: "npm run", "git add"). claude 규칙 형식(Bash(...))도 가능 */
+  commandAllow?: string[]
   /** 같은 회사의 두 번째 이후 계정: 계정 이름 (예: "회사"). 기본 프로바이더는 비움 */
   account?: string
   /** CLI 계정 전용: 이 계정의 설정·로그인 폴더 (CLAUDE_CONFIG_DIR / CODEX_HOME 등). 비우면 CLI 기본 위치 */
@@ -84,6 +93,8 @@ export interface ProviderConfig {
   /** mock 전용: N번째 호출(1부터)에서 에러 주입 */
   mockFailAt?: { call: number; kind: ErrorKind }[]
 }
+
+export type CommandPolicy = 'off' | 'allowlist' | 'all'
 
 export interface BudgetSettings {
   /** 작업 전체 토큰 상한 (0=무제한). 도달 시 작업 중지 */

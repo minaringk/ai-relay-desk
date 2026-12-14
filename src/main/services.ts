@@ -83,6 +83,8 @@ export class Services {
           bin: path,
           models: cfg.models,
           extraArgs: splitArgs(cfg.cliArgs),
+          commands: cfg.commands === 'allowlist' || cfg.commands === 'all' ? cfg.commands : 'off',
+          commandAllow: Array.isArray(cfg.commandAllow) ? cfg.commandAllow.filter((x) => typeof x === 'string' && x.trim()) : [],
           env: accountEnv(cfg.type as CliType, cfg.configDir),
           // claude: 실행할 때마다 스트림에 오는 사용 한도를 잔여량으로 기록
           onLimits: (g) => this.recordLimits({ providerId: cfg.id, source: 'claude-stream', groups: [g], updatedAt: Date.now() })

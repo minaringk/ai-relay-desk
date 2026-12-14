@@ -19,7 +19,7 @@ export const DEFAULT_PRICES: PriceTable = {
   'claude-cli:*': { input: 0, output: 0 },
   'codex-cli:*': { input: 0, output: 0 },
   'gemini-cli:*': { input: 0, output: 0 },
-  'mock:*': { input: 1, output: 2 },
+  'mock*:*': { input: 1, output: 2 },
   'ollama:*': { input: 0, output: 0 },
   'lmstudio:*': { input: 0, output: 0 }
 }

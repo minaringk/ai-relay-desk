@@ -1,0 +1,134 @@
+# AI Relay Desk
+
+하나의 작업에 여러 AI(브랜드·모델 무관)를 붙여서 쓰는 macOS 데스크톱 앱(Electron)입니다.
+
+- **교차 검증**: Worker가 작성 → 다른 브랜드 Reviewer가 리뷰 → Worker가 수정 (PASS가 나올 때까지, 최대 K회)
+- **자동 인계**: 한 AI의 토큰/쿼터가 떨어지거나 레이트 리밋·컨텍스트 초과가 나면 폴백 체인의 다음 AI가 Task Ledger를 받아 이어서 작업
+- **Tester loop**: 작업 폴더에서 검증 명령(`npm test` 등)을 실행하고, 실패 로그를 넣어 다시 고치게 함
+- **Panel**: 같은 질문을 N개 모델에 병렬로 보낸 뒤, Judge가 근거를 인용해 비교·통합 (다수결 금지)
+
+제품 스펙은 [SPEC.md](SPEC.md)에 있습니다.
+
+## 설치 (dmg)
+
+1. `release/AI Relay Desk-0.1.0-arm64.dmg`를 열고 앱을 `Applications`로 끌어다 놓습니다. Apple Silicon(arm64) 전용입니다.
+2. **이 앱은 코드서명·공증을 하지 않았습니다.** 처음 실행할 때 Finder에서 앱을 **우클릭(또는 Control+클릭) → 열기 → 열기**를 누르세요.
+   - macOS 15 이상에서 "열기" 버튼이 안 보이면, 한 번 실행을 시도한 다음 **시스템 설정 → 개인정보 보호 및 보안** 아래쪽의 **"그래도 열기"**를 누르세요.
+   - 터미널로 처리하려면: `xattr -dr com.apple.quarantine "/Applications/AI Relay Desk.app"`
+3. 처음 API 키를 저장할 때 Keychain 접근을 물어볼 수 있습니다. 허용해야 키를 암호화해서 저장할 수 있습니다.
+
+키가 없어도 기본으로 들어 있는 **Mock** 프로바이더로 모든 흐름을 바로 시험할 수 있습니다. `Mock (2번째 호출에 쿼터 소진)`을 Worker 체인 첫 번째에 두면 자동 인계가 일어나는 모습을 볼 수 있습니다.
+
+## 개발
+
+```bash
+npm install
+npm run dev        # electron-vite 개발 서버 + Electron
+npm test           # vitest (실제 키·네트워크 없이 MockProvider와 가짜 CLI로 검증)
+npm run typecheck
+npm run dist       # typecheck → test → build → release/*.dmg (arm64, 미서명)
+```
+
+요구 사항: Node 22.12 이상(개발 환경은 Node 25에서 확인), macOS arm64.
+
+### 스모크 테스트 (실제 앱 실행)
+
+`RELAY_SMOKE=1`로 실행하면 창을 띄우지 않고 렌더러에서 스크립트를 돌린 뒤, 결과를 `SMOKE_RESULT …`로 출력하고 종료합니다. `RELAY_SMOKE_DIR`를 주면 실제 사용자 데이터와 분리된 폴더를 씁니다.
+
+```bash
+npx electron-vite build
+RELAY_SMOKE=1 RELAY_SMOKE_DIR=/tmp/relay-smoke RELAY_SMOKE_JS=scripts/smoke/m2.js ./node_modules/.bin/electron .
+# RELAY_SMOKE_SHOT=/tmp/shot.png 을 주면 화면을 캡처합니다
+```
+
+| 스크립트 | 확인하는 것 |
+|---|---|
+| `scripts/smoke/m1.js` | safeStorage 키 저장(렌더러로 키가 새지 않음), Mock 단일 채팅 스트리밍 |
+| `scripts/smoke/m2.js` | SQLite 작업 생성, Relay, 쿼터 소진 → 자동 인계, 타임라인/Ledger UI |
+| `scripts/smoke/m3.js` | Cross-check(FAIL → 수정 → PASS), Panel(병렬 → Judge) |
+| `scripts/smoke/m4.js` | CLI 감지, Tester loop(승인 대화상자 → 검증 명령). **실제 claude CLI를 호출**하므로 구독 사용량이 조금 듭니다 |
+| `scripts/smoke/m5.js` | 작업 토큰 예산에 도달하면 중지, 사용량 화면 |
+
+## 구조
+
+```
+src/
+  core/            # Electron에 의존하지 않는 로직 (vitest로 테스트)
+    types.ts       # Provider 인터페이스, 작업/타임라인 타입
+    errors.ts      # 에러 정규화 매핑 테이블 (상태코드·에러코드·문자열 → quota|rate_limit|context_overflow|auth|network|other)
+    engine.ts      # Relay / Cross-check / Tester loop / Panel + 인계 규칙
+    ledger.ts      # Task Ledger (Markdown 6개 섹션) 파싱·병합
+    prompts.ts     # 역할별 시스템 프롬프트, 인계 패킷
+    pricing.ts     # 가격표·비용 추정
+    providers/     # anthropic, openai(+호환), gemini, mock — fetch + SSE
+    node/          # Node 전용: SQLite 저장소, CLI 어댑터, 셸 실행, CLI 감지, 설정 파일
+  main/            # Electron 메인: safeStorage 키 저장, IPC, 엔진 호스트
+  preload/         # contextBridge — 채널 화이트리스트만 노출
+  renderer/        # React UI (Node 접근 없음)
+```
+
+### 데이터 위치 (`~/Library/Application Support/AI Relay Desk/`)
+
+| 파일 | 내용 |
+|---|---|
+| `relay.sqlite` | 작업, 타임라인 메시지, 토큰 사용량 |
+| `settings.json` | 프로바이더 설정, 체인, 예산 (**키 없음**) |
+| `prices.json` | 가격표 (앱의 설정 화면에서 편집) |
+| `secrets.enc.json` | safeStorage로 암호화한 API 키 **암호문만** (권한 0600) |
+
+### 보안
+
+- API 키는 `safeStorage.encryptString`(macOS Keychain에 보관된 키)으로 암호화한 바이트만 디스크에 씁니다. `safeStorage`를 쓸 수 없으면 저장을 거부하고, 평문으로 저장하는 경로는 없습니다. 키는 메인 프로세스에서만 복호화하며, 렌더러는 "키 있음/없음"만 알 수 있습니다.
+- 렌더러: `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, CSP 적용, 외부 페이지로 이동 금지. preload는 정해진 IPC 채널 접두사와 이벤트 채널만 허용합니다.
+- 셸 명령(검증 명령)은 작업 폴더 안에서만 실행합니다. 심볼릭 링크를 따라 폴더 밖으로 나가는 경로도 막습니다. 실행할 때마다 승인 대화상자를 띄우며, 설정에서 자동 허용으로 바꿀 수 있습니다.
+
+## 스펙과 다르게 결정한 것 (이유)
+
+1. **better-sqlite3 대신 Node 내장 `node:sqlite`를 씁니다.**
+   Electron 45에 들어 있는 Node 24에는 `node:sqlite`(동기 API, better-sqlite3와 거의 같은 사용법)가 있습니다. 그래서 네이티브 모듈을 Electron ABI에 맞춰 다시 빌드할 필요가 없고(electron-rebuild, prebuild 불일치 문제 없음), vitest(Node)와 앱이 **같은 저장소 코드**를 씁니다. 저장소는 `Store` 인터페이스 뒤에 숨어 있어서 나중에 better-sqlite3로 바꾸기도 쉽습니다.
+
+2. **공식 SDK 대신 `fetch`와 SSE로 어댑터를 직접 구현했습니다.**
+   의존성과 번들 크기가 줄어듭니다. 네 가지 API의 스트리밍과 에러 본문을 같은 방식으로 다룰 수 있어 `errors.ts` 매핑 테이블 하나로 정규화하기 쉽습니다. 가짜 fetch로 테스트하기도 쉽습니다.
+
+3. **모든 모델 호출은 "Ledger + 최근 N개 메시지 + (인계 패킷) + 지금 할 일"을 담은 user 메시지 하나로 보냅니다.**
+   스펙의 "AI 교체 시 Ledger와 최근 N개 메시지만 넘긴다"를 평소 호출에도 그대로 적용했습니다. 이렇게 하면 API 모델과 CLI 에이전트(프롬프트 하나만 받음)를 똑같이 다룰 수 있고, 어떤 모델로 바뀌어도 받는 맥락의 모양이 같습니다. 컨텍스트 초과가 나면 그 실행에서는 N을 절반으로 줄입니다.
+
+4. **Ledger 갱신 규약**: 모델은 응답 끝에 `<ledger>## 섹션 …</ledger>` 블록을 붙입니다. 블록에 들어 있는 섹션만 통째로 바꿉니다. 블록이 없으면 엔진이 `완료`에 한 줄을 자동으로 기록합니다. 사용자도 Ledger 패널에서 직접 편집할 수 있습니다.
+
+5. **예산은 두 가지로 나눴습니다.**
+   스펙은 "예산 상한 도달"을 인계 트리거로 정했습니다. 그런데 작업 전체 예산은 모델을 바꿔도 줄어들지 않습니다. 그래서:
+   - *모델 1개당 토큰 상한*(작업 안에서) → **다음 모델로 인계** (사유: `budget`)
+   - *작업 전체 토큰·달러 상한* → **작업 중지**
+
+6. **인계하지 않는 에러**: `auth`, `other`는 설정 문제일 가능성이 높아 인계하지 않고 오류로 보여줍니다. `network`는 재시도한 뒤 실패로 처리합니다. 인계 트리거는 스펙대로 `quota`, `rate_limit`(2회 재시도 후, 횟수는 설정 가능), `context_overflow`, 수동, 예산입니다.
+
+7. **인계 직전 Ledger 갱신 주체**: `quota`·`rate_limit`이면 현재 모델을 부를 수 없으므로 **다음 모델이 요약(Ledger 갱신)부터** 합니다. `context_overflow`·수동·예산이면 현재 모델에게 Ledger 정리를 먼저 맡깁니다(`context_overflow`일 때는 최근 메시지 2개만 넣은 짧은 맥락으로). 정리에 실패하면 다음 모델이 요약합니다.
+
+8. **역할마다 폴백 체인**: Worker뿐 아니라 Reviewer, Tester, Judge도 폴백 체인을 가질 수 있고, 각자 따로 인계됩니다. 예를 들어 Reviewer가 쿼터를 다 써도 Worker는 그대로 유지됩니다.
+
+9. **Reviewer가 Worker와 같은 브랜드면 경고만 합니다(막지 않음).** 스펙은 "다른 브랜드"를 요구하지만, 로컬 모델만 있는 환경처럼 의도적으로 같은 브랜드를 쓰는 경우도 있습니다.
+
+10. **Tester 역할은 선택입니다.** Tester loop의 검증 자체는 사용자가 지정한 명령이 합니다. Tester 모델을 지정하면 그 모델이 실패 로그를 분석하고, 그 분석을 Worker 지시에 덧붙입니다.
+
+11. **Panel 참여 모델은 Ledger를 쓰지 않습니다.** 병렬 호출끼리 Ledger를 동시에 고치면 충돌하므로, Ledger는 Judge만 갱신합니다.
+
+12. **CLI 권한 기본값**
+    - 작업 폴더가 있을 때 파일 편집을 허용합니다: claude `--permission-mode acceptEdits`, codex `-s workspace-write`(작업 폴더 안에서만 쓰기 가능한 샌드박스), gemini `--approval-mode auto_edit`.
+    - 작업 폴더가 없으면 읽기 전용 모드로, 빈 임시 폴더에서 실행합니다. 홈 폴더를 건드리지 않게 하기 위해서입니다.
+    - claude와 gemini는 headless 모드에서 셸 명령을 스스로 실행하지 않습니다. codex의 명령은 샌드박스 안에서 실행됩니다.
+    - **Gemini CLI의 "신뢰하지 않는 폴더" 검사는 자동으로 우회하지 않습니다.** 필요하면 설정 → Gemini CLI → 추가 인자에 `--skip-trust`를 넣으세요.
+
+13. **CLI 감지**: Finder에서 실행한 앱은 PATH가 짧습니다. 그래서 시작할 때 로그인 셸 PATH와 흔한 설치 경로(`/opt/homebrew/bin`, `~/.local/bin` 등)를 합쳐서 찾습니다.
+
+14. **가격표 기본값은 추정치입니다.** 설정에서 JSON으로 고칠 수 있으며, 키 형식은 `providerId:model`, `model`, 와일드카드(`claude-opus*`) 중 하나입니다. CLI 에이전트는 구독 요금제이므로 비용을 0으로 계산합니다.
+
+15. **기본 모델 목록**: 키를 저장하고 "연결 테스트"를 누르면 각 사의 모델 목록 API로 목록이 갱신됩니다. 그 전에 보이는 목록은 편집 가능한 기본값입니다.
+
+16. **앱 아이콘이 없습니다** (Electron 기본 아이콘). 서명·공증과 함께 나중에 처리합니다.
+
+## 남은 일
+
+- 코드서명·공증(Developer ID), 앱 아이콘, 자동 업데이트
+- 실제 API 키로 각 어댑터를 검증하는 일. 지금은 가짜 fetch로 응답 형식을 재현해 테스트했습니다. CLI는 claude(실제 실행으로 확인)와 codex(출력 형식 확인)만 확인했고, gemini는 이 개발 머신에서 계정 문제로 실행되지 않아 문서 형식 기준 테스트만 했습니다.
+- 자유 그래프 흐름 편집기 (v2)
+- 긴 대화에서 타임라인 가상 스크롤

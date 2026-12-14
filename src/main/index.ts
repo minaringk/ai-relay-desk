@@ -25,6 +25,10 @@ function createWindow(): void {
     if (!process.env['RELAY_SMOKE']) win.show()
   })
   if (process.env['RELAY_SMOKE']) runSmoke(win)
+  // 앱 밖 페이지로의 이동 금지
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!process.env['ELECTRON_RENDERER_URL'] || !url.startsWith(process.env['ELECTRON_RENDERER_URL'])) e.preventDefault()
+  })
   // 외부 링크는 기본 브라우저로, 앱 내 새 창은 금지
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)

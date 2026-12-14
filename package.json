@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "dist": "npm run typecheck && npm run build && electron-builder --mac dmg --arm64"
+    "dist": "npm run typecheck && npm test && npm run build && electron-builder --mac dmg --arm64",
+    "smoke": "electron-vite build && RELAY_SMOKE=1 RELAY_SMOKE_DIR=\"$TMPDIR/relay-smoke\" RELAY_SMOKE_JS=scripts/smoke/m3.js electron ."
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

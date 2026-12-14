@@ -22,7 +22,7 @@ export function ModelSelect({ providers, value, onChange, placeholder = '모델 
             {p.models.length === 0 && <option disabled>(모델 없음 — 설정에서 연결 테스트)</option>}
             {p.models.map((m) => (
               <option key={m} value={`${p.id}:${m}`} disabled={!p.available}>
-                {m}
+                {m} ({p.id})
               </option>
             ))}
           </optgroup>

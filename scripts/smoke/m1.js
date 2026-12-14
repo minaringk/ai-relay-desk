@@ -2,7 +2,7 @@
 (async () => {
   const out = {}
   out.encAvailable = await window.api.invoke('secrets:available')
-  await window.api.invoke('secrets:set', 'openai', 'sk-SMOKE-PLAINTEXT-CHECK-123')
+  await window.api.invoke('secrets:set', 'openai', 'not-a-real-key-SMOKE-PLAINTEXT-CHECK')
   const st = await window.api.invoke('providers:status')
   out.openai = st.find((p) => p.id === 'openai')
   out.statusHasKeyValue = JSON.stringify(st).includes('SMOKE-PLAINTEXT')

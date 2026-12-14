@@ -181,3 +181,6 @@ table.usage th:first-child, table.usage td:first-child { text-align: left; }
 .modal-back { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: grid; place-items: center; z-index: 10; }
 .modal { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 18px; width: min(560px, 90vw); display: flex; flex-direction: column; gap: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
 .modal pre { background: var(--code-bg); padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-all; }
+.row > input[type='checkbox'], .row > input[type='number'] { flex: none; }
+.card label.switch { flex-direction: row; }
+label.row { cursor: pointer; }

@@ -40,7 +40,7 @@ export function QuotaPanel({ providers, onOpen }: { providers: ProviderStatus[];
     const t = setInterval(() => setNow(Date.now()), 60_000)
     return () => clearInterval(t)
   }, [])
-  const label = (id: string) => providers.find((p) => p.id === id)?.label.replace(/\s*\(.*\)$/, '').replace(/\s+CLI$/, '') ?? id
+  const label = (id: string) => providers.find((p) => p.id === id)?.label.replace(/\s*\(.*\)$/, '').replace(/\s+CLI$/, '').replace(/^GitHub /, '') ?? id
   const rows = limits
     .map((l) => {
       // 모델군이 여러 개(agy)면 각 모델군의 가장 빡빡한 창을 보여 준다
@@ -80,6 +80,7 @@ export function QuotaPanel({ providers, onOpen }: { providers: ProviderStatus[];
               <div className="q-name">
                 <span className="n">
                   {label(l.providerId)}
+                  {l.source === 'copilot-api' && l.plan && <span className="plan-tag">{l.plan}</span>}
                   {g.name && <span className="muted"> · {shortGroup(g.name)}</span>}
                 </span>
                 <span className={`v ${level(g.w)}`}>{g.w.usedPct === undefined ? g.w.label : `${g.w.label} ${Math.round(100 - g.w.usedPct)}% 남음`}</span>

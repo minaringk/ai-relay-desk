@@ -143,9 +143,16 @@ describe('Copilot 월간 한도', () => {
         premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 0, unlimited: false }
       }
     })
-    expect(r.groups).toEqual([{ name: 'Chat', windows: [{ key: 'monthly', label: '월간', usedPct: 25, resetsAt: Date.parse('2027-01-01T00:00:00Z'), status: 'ok' }] }])
-    expect(r.plan).toBe('individual · free_limited_copilot')
+    expect(r.groups.map((g) => [g.name, g.windows[0].usedPct])).toEqual([
+      ['Chat', 25],
+      ['Completions', 1.1]
+    ])
+    expect(r.groups[0].windows[0]).toMatchObject({ key: 'monthly', label: '월간', resetsAt: Date.parse('2027-01-01T00:00:00Z'), status: 'ok' })
+    expect(r.plan).toBe('Free')
     expect(r.login).toBe('me')
     expect(parseCopilotUser({ quota_snapshots: { chat: { unlimited: true, entitlement: 0 } } }).groups).toEqual([])
+    const { copilotPlanLabel } = await import('./limits')
+    expect(copilotPlanLabel('individual', 'monthly_subscriber')).toBe('Pro')
+    expect(copilotPlanLabel('business', 'x')).toBe('Business')
   })
 })

@@ -155,12 +155,12 @@ export function expireWindows(l: AccountLimits, now = Date.now()): AccountLimits
 /**
  * GitHub Copilot 계정 정보(`gh api copilot_internal/user`) → 월간 한도.
  * quota_snapshots: {chat|premium_interactions|completions: {entitlement, remaining, percent_remaining, unlimited}}, quota_reset_date_utc
- * 무제한이거나 한도가 0인 항목, 에디터 자동 완성(completions)은 뺀다.
+ * 무제한이거나 한도가 0인 항목은 뺀다. 플랜은 Orca처럼 Free / Pro / Pro+ / Business / Enterprise로 표시.
  */
 export function parseCopilotUser(j: unknown): { groups: LimitGroup[]; plan?: string; login?: string } {
   const o = (j ?? {}) as Record<string, any>
   const reset = typeof o.quota_reset_date_utc === 'string' ? Date.parse(o.quota_reset_date_utc) : typeof o.quota_reset_date === 'string' ? Date.parse(o.quota_reset_date) : NaN
-  const NAMES: Record<string, string> = { chat: 'Chat', premium_interactions: 'Premium' }
+  const NAMES: Record<string, string> = { chat: 'Chat', completions: 'Completions', premium_interactions: 'Premium' }
   const groups: LimitGroup[] = []
   for (const [key, name] of Object.entries(NAMES)) {
     const q = o.quota_snapshots?.[key]
@@ -169,8 +169,20 @@ export function parseCopilotUser(j: unknown): { groups: LimitGroup[]; plan?: str
     const used = pct(100 - remainingPct)
     groups.push({ name, windows: [{ key: 'monthly', label: '월간', usedPct: used, resetsAt: Number.isFinite(reset) ? reset : undefined, status: statusOf('', used) }] })
   }
-  const plan = [o.copilot_plan, o.access_type_sku].filter((x) => typeof x === 'string').join(' · ') || undefined
+  const plan = copilotPlanLabel(o.copilot_plan, o.access_type_sku)
   return { groups, plan, login: typeof o.login === 'string' ? o.login : undefined }
 }
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+
+/** copilot_plan + access_type_sku → 화면용 플랜 이름 */
+export function copilotPlanLabel(plan: unknown, sku: unknown): string | undefined {
+  const p = String(plan ?? '').toLowerCase()
+  const k = String(sku ?? '').toLowerCase()
+  if (k.includes('free')) return 'Free'
+  if (p === 'business') return 'Business'
+  if (p === 'enterprise') return 'Enterprise'
+  if (k.includes('plus') || k.includes('pro_plus')) return 'Pro+'
+  if (p === 'individual' || k.includes('pro')) return 'Pro'
+  return p ? p[0].toUpperCase() + p.slice(1) : undefined
+}

@@ -1,4 +1,4 @@
-import { AlertTriangle, Clock, Download, Folder, Play, X } from 'lucide-react'
+import { AlertTriangle, Clock, Download, Folder, MessageCircleQuestion, Play, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
@@ -183,6 +183,16 @@ export function TaskView({ taskId, providers, onDeleted, openTask }: { taskId: s
             ))}
             <div ref={endRef} />
           </div>
+          {task.question && !running && !task.orch && (
+            <div className="ask-banner">
+              <MessageCircleQuestion className="ico" />
+              <div>
+                <div className="eyebrow">작업자가 묻습니다</div>
+                <div className="q">{task.question.text}</div>
+                <div className="muted small">아래 입력창에 답을 보내면 이어서 진행합니다.</div>
+              </div>
+            </div>
+          )}
           {queue.length > 0 && (
             <div className="queue">
               <div className="queue-head">

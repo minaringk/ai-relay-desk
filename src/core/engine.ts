@@ -102,6 +102,22 @@ const defaultSleep = (ms: number, signal: AbortSignal) =>
     })
   })
 
+/**
+ * 모델 답 끝부분의 "QUESTION: …" / "질문: …" 줄 → 사람에게 묻는 질문.
+ * 코드 블록 안의 줄은 무시하고, 마지막 10줄 안에 있는 것만 본다 (본문 중간의 예시와 헷갈리지 않게).
+ */
+export function extractQuestion(text: string): string | undefined {
+  const lines = text.replace(/```[\s\S]*?```/g, '').trimEnd().split('\n').slice(-10)
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /^\s*(?:\*\*)?(?:QUESTION|질문)(?:\*\*)?\s*[:：]\s*(.+)$/i.exec(lines[i])
+    if (m) {
+      const rest = [m[1], ...lines.slice(i + 1)].join('\n').trim()
+      return rest.slice(0, 2000) || undefined
+    }
+  }
+  return undefined
+}
+
 export function chainFor(config: TaskConfig, role: RoleName): string[] {
   return config.roles[role]?.chain.filter(Boolean) ?? []
 }
@@ -259,8 +275,9 @@ export class Engine {
     const task = this.mustTask(taskId)
     const rs: RunState = { abort: new AbortController(), recentN: this.deps.getSettings().handoffRecentMessages || 8 }
     this.runs.set(taskId, rs)
-    this.setTask(taskId, { status: 'running' })
-    this.addItem(taskId, 'user', text)
+    // 새 메시지는 남아 있던 질문에 대한 답으로 본다
+    this.setTask(taskId, { status: 'running', question: undefined })
+    const userItem = this.addItem(taskId, 'user', text)
     let ok = false
     try {
       switch (task.config.flow) {
@@ -277,7 +294,9 @@ export class Engine {
           await this.panel(rs, taskId, text)
           break
       }
-      this.setTask(taskId, { status: 'done' })
+      // 작업자가 사람에게 질문을 남겼으면 표시하고 답을 기다린다
+      const q = extractQuestion(this.lastAssistantSince(taskId, userItem))
+      this.setTask(taskId, { status: 'done', question: q ? { text: q, at: this.now() } : undefined })
       ok = true
     } catch (e) {
       if (e instanceof StopError) {
@@ -643,6 +662,13 @@ export class Engine {
     const t = this.deps.store.getTask(id)
     if (!t) throw new Error(`작업을 찾을 수 없습니다: ${id}`)
     return t
+  }
+
+  /** 이번 실행(userItem 이후)에서 나온 마지막 모델 답 */
+  private lastAssistantSince(taskId: string, userItemId: string): string {
+    const items = this.deps.store.listItems(taskId)
+    const i = items.findIndex((x) => x.id === userItemId)
+    return items.slice(i + 1).filter((x) => x.kind === 'assistant' && x.content).slice(-1)[0]?.content ?? ''
   }
 
   /** 바깥(오케스트레이터 등)에서 작업 필드를 바꾸고 화면에 알린다 */

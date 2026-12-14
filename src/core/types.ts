@@ -200,7 +200,7 @@ export interface DiffFile {
 }
 
 /** 오케스트레이션: 큰 목표를 하위 작업으로 나눠 워크트리별로 병렬 실행하고 통합 브랜치에 합친다 */
-export type SubtaskStatus = 'waiting' | 'running' | 'merging' | 'merged' | 'failed' | 'conflict' | 'skipped'
+export type SubtaskStatus = 'waiting' | 'running' | 'asking' | 'merging' | 'merged' | 'failed' | 'conflict' | 'skipped'
 export interface OrchSubtask {
   key: string
   title: string
@@ -224,7 +224,7 @@ export interface OrchState {
   /** 계획을 읽지 못했을 때 이유 */
   planError?: string
   /** 사람이 결정해야 하는 것 (계획 승인, 충돌, 실패, 최종 확인) */
-  gate?: { kind: 'plan' | 'conflict' | 'failed' | 'final'; subKey?: string; message: string }
+  gate?: { kind: 'plan' | 'conflict' | 'failed' | 'question' | 'final'; subKey?: string; message: string }
 }
 
 export interface Task {
@@ -233,6 +233,8 @@ export interface Task {
   parentId?: string
   /** 오케스트레이션 부모 작업의 상태 */
   orch?: OrchState
+  /** 작업자가 사람에게 남긴 질문 (답을 보내면 지워짐) */
+  question?: { text: string; at: number }
   title: string
   goal: string
   workdir?: string

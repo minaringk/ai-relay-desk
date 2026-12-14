@@ -509,3 +509,16 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 5
 .pill.merged { color: var(--ok); border-color: var(--ok); }
 .pill.bad { color: var(--danger); border-color: var(--danger); }
 .spin { animation: spin 1s linear infinite; }
+
+/* 작업자 질문 */
+.ask-banner { display: flex; gap: 10px; margin: 0 16px 8px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.ask-banner .ico { width: 16px; height: 16px; color: var(--accent-text, var(--accent)); flex: none; margin-top: 2px; }
+.ask-banner .q, .ask-box .q { white-space: pre-wrap; font-size: 13px; margin: 2px 0 4px; }
+.ask-box { margin-top: 6px; padding: 8px; border: 1px solid var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.ask-box input, .orch-sub input { flex: 1; }
+.orch-sub.ask .st { color: var(--accent-text, var(--accent)); }
+.pill.ask { color: var(--accent-text, var(--accent)); border-color: var(--accent); }
+.orch-gate.question { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.link-btn { background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; font: inherit; margin-top: 3px; }
+.link-btn:hover { color: var(--text); text-decoration: underline; }
+.task-item .dot.ask, .board-row .dot.ask { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 30%, transparent); }

@@ -243,5 +243,7 @@ export const orch = {
   approve: (id: string, subtasks: { key: string; title: string; instructions: string; dependsOn: string[] }[]) => call<void>('orch:approve', id, subtasks),
   resolve: (id: string, key: string, action: 'retry' | 'skip' | 'resolved') => call<void>('orch:resolve', id, key, action),
   stop: (id: string) => call<void>('orch:stop', id),
+  /** 하위 작업의 질문에 답하기 */
+  answer: (id: string, key: string, text: string) => call<void>('orch:answer', id, key, text),
   resume: (id: string) => call<void>('orch:resume', id)
 }

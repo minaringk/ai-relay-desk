@@ -114,7 +114,7 @@ export function App() {
           {taskList.length === 0 && <div className="muted small" style={{ padding: '6px 10px' }}>아직 작업이 없습니다.</div>}
           {orderTasks(taskList).map((t) => (
             <button key={t.id} className={`task-item ${t.parentId ? 'child' : ''} ${view.name === 'task' && view.id === t.id ? 'active' : ''}`} onClick={() => nav({ name: 'task', id: t.id })} title={t.status}>
-              <span className={`dot ${t.status}`} />
+              <span className={`dot ${t.question && !t.running ? "ask" : t.status}`} />
               <div className="t">{t.title}</div>
               <div className="s">
                 {t.orch ? `Orchestrate · ${t.orch.subtasks.filter((s) => s.status === 'merged' || s.status === 'skipped').length}/${t.orch.subtasks.length || '?'}` : FLOW_NAME[t.config.flow] ?? t.config.flow} · {new Date(t.updatedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}

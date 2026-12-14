@@ -412,6 +412,7 @@ export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
     return o.resolve(String(id), String(key), action)
   })
   ipcMain.handle('orch:stop', (_e, id: string) => o.stop(String(id)))
+  ipcMain.handle('orch:answer', (_e, id: string, key: string, text: string) => o.answer(String(id), String(key), String(text ?? '')))
   ipcMain.handle('orch:resume', (_e, id: string) => {
     const t = store.getTask(String(id))
     if (!t?.orch || t.orch.phase !== 'stopped') return

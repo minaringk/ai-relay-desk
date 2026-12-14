@@ -172,3 +172,48 @@ describe('오케스트레이션 (실제 git + Mock 모델)', () => {
     expect(h.store.getTask(parent.id)!.orch!.subtasks[0].status).toBe('skipped')
   })
 })
+
+describe('작업 중 사람에게 묻기', () => {
+  it('하위 작업이 QUESTION을 남기면 합치지 않고 질문 gate → 답을 보내면 이어서 해서 합쳐짐, 의존 작업은 앞 결과 요약을 받음', async () => {
+    const { base, r } = repo()
+    const prompts: string[] = []
+    let asked = false
+    const planner = new MockProvider({ id: 'planner', script: () => ({ text: planJson([{ key: 'q', title: 'Q', instructions: 'shared를 바꿈', dependsOn: [] }, { key: 'after', title: 'After', instructions: 'b 수정', dependsOn: ['q'] }]) }) })
+    const worker = new MockProvider({
+      id: 'worker',
+      script: (req) => {
+        const msg = last(req)
+        prompts.push(msg)
+        if (/# 네 하위 작업: Q/.test(msg) && !asked) {
+          asked = true
+          return { text: '확인이 필요합니다.\nQUESTION: 색은 파랑과 빨강 중 무엇으로 할까요?' }
+        }
+        if (msg.includes('파랑')) {
+          writeFileSync(join(req.cwd!, 'shared.txt'), 'blue\n')
+          return { text: 'Q 요약: shared를 파랑으로 바꿈' }
+        }
+        if (/# 네 하위 작업: After/.test(msg)) writeFileSync(join(req.cwd!, 'b.js'), 'b2\n')
+        return { text: '완료' }
+      }
+    })
+    const h = makeHarness([planner, worker])
+    const { o, parent, info } = await startOrch(h, base, r)
+    await o.plan(parent.id)
+    await o.approve(parent.id, h.store.getTask(parent.id)!.orch!.subtasks)
+    await until(() => h.store.getTask(parent.id)!.orch!.phase === 'gate')
+    let p = h.store.getTask(parent.id)!
+    expect(p.orch!.gate).toMatchObject({ kind: 'question', subKey: 'q' })
+    expect(p.orch!.subtasks[0]).toMatchObject({ status: 'asking', note: '색은 파랑과 빨강 중 무엇으로 할까요?' })
+    expect(h.store.getTask(p.orch!.subtasks[0].taskId!)!.question?.text).toBe('색은 파랑과 빨강 중 무엇으로 할까요?')
+    await expect(o.resolve(parent.id, 'q', 'resolved')).rejects.toThrow('답을 보내')
+
+    await o.answer(parent.id, 'q', '파랑으로 해 주세요')
+    await until(() => h.store.getTask(parent.id)!.orch!.phase === 'done')
+    p = h.store.getTask(parent.id)!
+    expect(p.orch!.subtasks.map((s) => s.status)).toEqual(['merged', 'merged'])
+    expect(readFileSync(join(info.path, 'shared.txt'), 'utf8')).toBe('blue\n')
+    expect(h.store.getTask(p.orch!.subtasks[0].taskId!)!.question).toBeUndefined()
+    // 의존 작업은 앞 작업의 결과 요약을 프롬프트로 받는다
+    expect(prompts.find((x) => x.includes('# 네 하위 작업: After'))).toContain('Q 요약: shared를 파랑으로 바꿈')
+  })
+})

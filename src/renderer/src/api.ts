@@ -95,10 +95,12 @@ export type { EngineEvent }
 
 export const tasks = {
   list: () => call<TaskWithRun[]>('tasks:list'),
-  get: (id: string) => call<{ task: TaskWithRun; items: TimelineItem[]; usage: UsageRow[]; cost: number } | undefined>('tasks:get', id),
+  get: (id: string) => call<{ task: TaskWithRun; items: TimelineItem[]; usage: UsageRow[]; cost: number; queue: string[] } | undefined>('tasks:get', id),
   validate: (config: TaskConfig, workdir?: string) => call<{ errors: string[]; warnings: string[] }>('tasks:validate', config, workdir),
   create: (input: { title?: string; goal: string; workdir?: string; config: TaskConfig }) => call<Task>('tasks:create', input),
-  send: (id: string, text: string) => call<void>('tasks:send', id, text),
+  /** 실행 중이면 대기열에 들어가고 지금 차례가 끝나면 이어서 보내짐. text 생략 = 대기열만 이어서 보내기 */
+  send: (id: string, text?: string) => call<void>('tasks:send', id, text),
+  unqueue: (id: string, index: number) => call<void>('tasks:unqueue', id, index),
   stop: (id: string) => call<void>('tasks:stop', id),
   handoff: (id: string, role?: RoleName) => call<void>('tasks:handoff', id, role),
   remove: (id: string) => call<void>('tasks:delete', id),

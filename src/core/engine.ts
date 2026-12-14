@@ -38,6 +38,8 @@ export type EngineEvent =
   | { type: 'item-update'; taskId: string; itemId: string; content?: string; meta?: Record<string, unknown> }
   | { type: 'delta'; taskId: string; itemId: string; delta: string }
   | { type: 'task'; task: Task }
+  /** 실행 중에 미리 보내 둔 지시 대기열 */
+  | { type: 'queue'; taskId: string; queue: string[] }
 
 export interface CommandResult {
   code: number
@@ -209,6 +211,43 @@ export class Engine {
     return this.runs.has(taskId)
   }
 
+  private queues = new Map<string, string[]>()
+
+  getQueue(taskId: string): string[] {
+    return [...(this.queues.get(taskId) ?? [])]
+  }
+
+  private setQueue(taskId: string, q: string[]): void {
+    if (q.length) this.queues.set(taskId, q)
+    else this.queues.delete(taskId)
+    this.deps.emit({ type: 'queue', taskId, queue: [...q] })
+  }
+
+  /**
+   * 지시 보내기. 실행 중이면 대기열에 넣어 두고, 지금 차례가 정상으로 끝나면 순서대로 이어서 보낸다.
+   * 실행 중이 아니면 대기열에 남은 것부터(순서 유지) 보낸다. text 없이 부르면 대기열만 이어서 보낸다.
+   */
+  async submit(taskId: string, text?: string): Promise<void> {
+    this.mustTask(taskId)
+    const q = this.getQueue(taskId)
+    if (text?.trim()) q.push(text.trim())
+    if (this.runs.has(taskId) || !q.length) return this.setQueue(taskId, q)
+    const next = q.shift()!
+    this.setQueue(taskId, q)
+    await this.send(taskId, next)
+  }
+
+  removeQueued(taskId: string, index: number): void {
+    const q = this.getQueue(taskId)
+    if (index < 0 || index >= q.length) return
+    q.splice(index, 1)
+    this.setQueue(taskId, q)
+  }
+
+  clearQueue(taskId: string): void {
+    if (this.queues.has(taskId)) this.setQueue(taskId, [])
+  }
+
   /** 사용자 입력을 받아 작업의 흐름을 실행 */
   async send(taskId: string, text: string): Promise<void> {
     if (this.runs.has(taskId)) throw new Error('이미 실행 중인 작업입니다.')
@@ -217,6 +256,7 @@ export class Engine {
     this.runs.set(taskId, rs)
     this.setTask(taskId, { status: 'running' })
     this.addItem(taskId, 'user', text)
+    let ok = false
     try {
       switch (task.config.flow) {
         case 'relay':
@@ -233,6 +273,7 @@ export class Engine {
           break
       }
       this.setTask(taskId, { status: 'done' })
+      ok = true
     } catch (e) {
       if (e instanceof StopError) {
         this.addItem(taskId, 'system', e.message || '중지됨')
@@ -244,6 +285,8 @@ export class Engine {
     } finally {
       this.runs.delete(taskId)
     }
+    // 정상 완료일 때만 대기열을 이어서 보낸다 (중지·오류면 대기열을 남겨 두고 사용자가 정한다)
+    if (ok && this.queues.get(taskId)?.length) await this.submit(taskId)
   }
 
   stop(taskId: string): void {

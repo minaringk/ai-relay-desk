@@ -6,6 +6,7 @@ import { api, type ProviderStatus } from '../api'
 import { ChainEditor } from '../components/ChainEditor'
 import { EXPLORER_SOURCES, SOURCE_LABEL } from '@core/explorer/types'
 import { explorer, type ExplorerStatus } from '../api'
+import { ACCENT_PRESETS, DEFAULT_ACCENT, applyAccent, isHexColor } from '../theme'
 
 interface Props {
   providers: ProviderStatus[]
@@ -44,6 +45,12 @@ export function SettingsView({ providers, refresh }: Props) {
     await refresh()
     setSaved('저장됨')
     setTimeout(() => setSaved(''), 1500)
+  }
+  const accent = isHexColor(settings.accentColor) ? settings.accentColor : DEFAULT_ACCENT
+  const setAccent = (c: string) => {
+    if (!isHexColor(c)) return
+    applyAccent(c)
+    void save({ ...settings, accentColor: c.toLowerCase() })
   }
   const updateProvider = (id: string, patch: Partial<ProviderConfig>) =>
     save({ ...settings, providers: settings.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)) })
@@ -93,6 +100,29 @@ export function SettingsView({ providers, refresh }: Props) {
           이 시스템에서 safeStorage 암호화를 쓸 수 없어 API 키를 저장할 수 없습니다. (평문 저장은 지원하지 않습니다)
         </div>
       )}
+
+      <section>
+        <h2>화면</h2>
+        <div className="field">
+          <span className="label">포인트색</span>
+          <div className="swatches">
+            {ACCENT_PRESETS.map((p) => (
+              <button
+                key={p.color}
+                className={`swatch ${accent.toLowerCase() === p.color ? 'on' : ''}`}
+                style={{ background: p.color }}
+                title={p.name}
+                aria-label={p.name}
+                onClick={() => setAccent(p.color)}
+              />
+            ))}
+            {/* 고르는 동안은 화면에만 바로 반영하고, 창을 닫을 때(blur) 저장 */}
+            <input key={accent} type="color" title="직접 고르기" defaultValue={accent} onChange={(e) => applyAccent(e.target.value)} onBlur={(e) => setAccent(e.target.value)} />
+            <span className="muted small mono">{accent}</span>
+          </div>
+          <p className="muted small">버튼·선택 표시·남은 사용량 막대에 쓰입니다. 모델 말풍선은 회사 고유색 계열(Anthropic 주황, OpenAI 초록, Google 파랑)로 구분합니다.</p>
+        </div>
+      </section>
 
       <section>
         <h2>프로바이더</h2>

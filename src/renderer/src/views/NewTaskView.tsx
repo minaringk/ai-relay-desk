@@ -1,13 +1,13 @@
-import { AlertTriangle, ArrowRightLeft, FlaskConical, GitBranch, Plus, ShieldCheck, Users, X } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, FlaskConical, GitBranch, Network, Plus, ShieldCheck, Users, X } from 'lucide-react'
 
 function FlowIcon({ id }: { id: string }) {
-  const I = id === 'relay' ? ArrowRightLeft : id === 'crosscheck' ? ShieldCheck : id === 'tester' ? FlaskConical : Users
+  const I = id === 'relay' ? ArrowRightLeft : id === 'crosscheck' ? ShieldCheck : id === 'tester' ? FlaskConical : id === 'orchestrate' ? Network : Users
   return <I className="ico fi" />
 }
 import { useEffect, useMemo, useState } from 'react'
 import type { FlowType, RoleName, TaskConfig } from '@core/types'
 import { DEFAULT_ROLE_PROMPTS } from '@core/prompts'
-import { api, tasks, type ProviderStatus } from '../api'
+import { api, orch, tasks, type ProviderStatus } from '../api'
 import { ChainEditor } from '../components/ChainEditor'
 import { ModelSelect } from '../components/ModelSelect'
 
@@ -16,11 +16,14 @@ export function wantsManyAnswers(goal: string): boolean {
   return /각자|각각|저마다|모델별|모델마다|(셋|넷|둘|모두|다들)[이가은]?\s*(다|의|생각|의견)|여러\s*모델|의견을?\s*(모아|비교)|compare (models|answers)|each (model|of you)/i.test(goal)
 }
 
-const FLOWS: { id: FlowType; name: string; desc: string }[] = [
+type UiFlow = FlowType | 'orchestrate'
+
+const FLOWS: { id: UiFlow; name: string; desc: string }[] = [
   { id: 'relay', name: 'Relay', desc: '한 번에 한 모델이 답함. 쿼터/레이트/컨텍스트 초과로 막히면 다음 모델이 이어받음' },
   { id: 'crosscheck', name: 'Cross-check', desc: 'Worker 작성 → Reviewer(아무 모델, 같은 모델도 가능) 리뷰 → 수정, PASS까지 최대 K회' },
   { id: 'tester', name: 'Tester loop', desc: '작업 폴더에서 검증 명령 실행, 실패 로그로 반복 수정' },
-  { id: 'panel', name: 'Panel', desc: '같은 질문에 여러 모델이 각자 답함 → Judge가 비교·통합' }
+  { id: 'panel', name: 'Panel', desc: '같은 질문에 여러 모델이 각자 답함 → Judge가 비교·통합' },
+  { id: 'orchestrate', name: 'Orchestrate', desc: '큰 목표를 하위 작업으로 나눠 워크트리별로 병렬 실행 → 통합 브랜치로 합침. 계획 승인·충돌은 사람이 결정 (git 저장소 필요)' }
 ]
 
 const ROLE_LABEL: Record<RoleName, string> = { worker: 'Worker', reviewer: 'Reviewer', tester: 'Tester (선택)', judge: 'Judge' }
@@ -28,7 +31,9 @@ const ROLE_LABEL: Record<RoleName, string> = { worker: 'Worker', reviewer: 'Revi
 export function NewTaskView({ providers, defaultChain, onCreated }: { providers: ProviderStatus[]; defaultChain: string[]; onCreated: (id: string) => void }) {
   const [goal, setGoal] = useState('')
   const [title, setTitle] = useState('')
-  const [flow, setFlow] = useState<FlowType>('relay')
+  const [flow, setFlow] = useState<UiFlow>('relay')
+  const [maxParallel, setMaxParallel] = useState(3)
+  const [orchVerify, setOrchVerify] = useState('')
   const [chains, setChains] = useState<Record<RoleName, string[]>>({ worker: defaultChain, reviewer: [], tester: [], judge: [] })
   const [prompts, setPrompts] = useState<Partial<Record<RoleName, string>>>({})
   const [showPrompts, setShowPrompts] = useState(false)
@@ -74,8 +79,11 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
         return ['worker', 'tester']
       case 'panel':
         return ['judge']
+      case 'orchestrate':
+        return ['judge', 'worker']
     }
   }, [flow])
+  const roleLabel = (r: RoleName) => (flow === 'orchestrate' ? (r === 'judge' ? '계획 모델 (Planner)' : '하위 작업 모델 (폴백 포함)') : ROLE_LABEL[r])
 
   const config: TaskConfig = useMemo(() => {
     const r: TaskConfig['roles'] = {}
@@ -84,7 +92,7 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
       if (chain.length) r[role] = { chain, systemPrompt: prompts[role]?.trim() || undefined }
     }
     return {
-      flow,
+      flow: flow === 'orchestrate' ? 'relay' : flow,
       roles: r,
       maxRounds,
       verifyCommand: flow === 'tester' ? verifyCommand : undefined,
@@ -93,13 +101,27 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
   }, [flow, roles, chains, prompts, maxRounds, verifyCommand, panelModels])
 
   useEffect(() => {
+    if (flow === 'orchestrate') {
+      const errors: string[] = []
+      if (!chains.judge.filter(Boolean).length) errors.push('계획 모델을 고르세요.')
+      if (!chains.worker.filter(Boolean).length) errors.push('하위 작업 모델을 고르세요.')
+      if (!workdir.trim()) errors.push('오케스트레이션에는 git 저장소 작업 폴더가 필요합니다.')
+      else if (!repo) errors.push('작업 폴더가 git 저장소가 아닙니다.')
+      setValidation({ errors, warnings: [] })
+      return
+    }
     void tasks.validate(config, workdir || undefined).then(setValidation)
-  }, [config, workdir])
+  }, [config, workdir, flow, chains, repo])
 
   const create = async () => {
     setErr('')
     setBusy(true)
     try {
+      if (flow === 'orchestrate') {
+        const t = await orch.create({ title, goal, workdir, plannerChain: chains.judge.filter(Boolean), workerChain: chains.worker.filter(Boolean), maxParallel, verifyCommand: orchVerify })
+        onCreated(t.id)
+        return
+      }
       const t = await tasks.create({ title, goal, workdir: workdir || undefined, config, isolate: !!repo && isolate })
       if (startNow) await tasks.send(t.id, goal)
       onCreated(t.id)
@@ -136,7 +158,7 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
               </button>
             ))}
           </div>
-          {flow !== 'panel' && wantsManyAnswers(goal) && (
+          {flow !== 'panel' && flow !== 'orchestrate' && wantsManyAnswers(goal) && (
             <div className="hint-box">
               <Users className="ico" />
               <span>
@@ -178,7 +200,7 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
           )}
           {roles.map((role) => (
             <div className="role-block" key={role}>
-              <strong>{ROLE_LABEL[role]}</strong>
+              <strong>{roleLabel(role)}</strong>
               <ChainEditor providers={providers} chain={chains[role]} onChange={(c) => setChains({ ...chains, [role]: c })} />
               {showPrompts && (
                 <textarea rows={3} placeholder={DEFAULT_ROLE_PROMPTS[role]} value={prompts[role] ?? ''} onChange={(e) => setPrompts({ ...prompts, [role]: e.target.value })} />
@@ -188,6 +210,15 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
           <label className="row small">
             <input type="checkbox" checked={showPrompts} onChange={(e) => setShowPrompts(e.target.checked)} /> 역할별 시스템 프롬프트 직접 지정
           </label>
+          {flow === 'orchestrate' && (
+            <div className="row small" style={{ gap: 10, flexWrap: 'wrap' }}>
+              <label className="row small">
+                동시에 실행할 하위 작업
+                <input type="number" min={1} max={6} value={maxParallel} onChange={(e) => setMaxParallel(Number(e.target.value))} style={{ width: 60 }} />
+              </label>
+              <input className="mono" style={{ flex: 1, minWidth: 220 }} placeholder="(선택) 하위 작업마다 돌릴 검증 명령 — 예: npm test" value={orchVerify} onChange={(e) => setOrchVerify(e.target.value)} />
+            </div>
+          )}
           {(flow === 'crosscheck' || flow === 'tester') && (
             <label className="row small">
               최대 반복 횟수 (K)
@@ -197,14 +228,17 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
         </div>
 
         <div className="step">
-          <span className="label"><span className="num">04</span>작업 폴더 {flow === 'tester' ? '· 검증 명령' : '(선택)'}</span>
+          <span className="label"><span className="num">04</span>작업 폴더 {flow === 'tester' ? '· 검증 명령' : flow === 'orchestrate' ? '(git 저장소 필수)' : '(선택)'}</span>
           <div className="row">
             <input placeholder="작업 폴더 — CLI 에이전트의 cwd, git diff 인계, 검증 명령 실행 위치" value={workdir} onChange={(e) => setWorkdir(e.target.value)} />
             <button className="btn" onClick={async () => setWorkdir((await api.pickFolder()) ?? workdir)}>
               폴더 선택…
             </button>
           </div>
-          {repo && (
+          {repo && flow === 'orchestrate' && (
+            <div className="muted small">통합 브랜치용 워크트리를 만들고, 하위 작업마다 그 위에서 워크트리를 따로 만듭니다. 원본 폴더는 그대로입니다.</div>
+          )}
+          {repo && flow !== 'orchestrate' && (
             <label className="row small isolate">
               <input type="checkbox" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} />
               <GitBranch className="ico" />
@@ -244,9 +278,13 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
           <button className="btn primary" disabled={busy || !goal.trim() || validation.errors.length > 0} onClick={create}>
             {busy ? (repo && isolate ? '워크트리 만드는 중…' : '만드는 중…') : '작업 만들기'}
           </button>
-          <label className="row small">
-            <input type="checkbox" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} /> 목표를 첫 메시지로 바로 시작
-          </label>
+          {flow !== 'orchestrate' ? (
+            <label className="row small">
+              <input type="checkbox" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} /> 목표를 첫 메시지로 바로 시작
+            </label>
+          ) : (
+            <span className="muted small">만들면 계획 모델이 바로 하위 작업 계획을 세웁니다. 실행은 계획을 승인한 뒤에 시작합니다.</span>
+          )}
         </div>
       </div>
     </div>

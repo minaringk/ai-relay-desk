@@ -45,7 +45,7 @@ export class PtyHost {
   }
 
   /** 새 터미널. cwd가 없으면 홈 폴더. command가 있으면 셸이 뜬 뒤 입력해서 실행 */
-  create(opts: { cwd?: string; command?: string; title?: string; cols?: number; rows?: number }): TermInfo {
+  create(opts: { cwd?: string; command?: string; title?: string; cols?: number; rows?: number; env?: Record<string, string> }): TermInfo {
     const cwd = isDir(opts.cwd) ? opts.cwd! : homedir()
     const command = opts.command?.trim()
     if (command && CONTROL_CHARS.test(command)) throw new Error('명령에 제어 문자가 있어 실행할 수 없습니다.')
@@ -56,7 +56,7 @@ export class PtyHost {
       cols: Math.max(20, Math.min(500, opts.cols ?? 100)),
       rows: Math.max(5, Math.min(200, opts.rows ?? 30)),
       cwd,
-      env: { ...(process.env as Record<string, string>), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'RelayDesk' }
+      env: { ...(process.env as Record<string, string>), ...(opts.env ?? {}), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'RelayDesk' }
     })
     const info: TermInfo = { id, title: opts.title?.trim() || (command ? command.split(/\s+/).slice(0, 2).join(' ') : basename(cwd) || '~'), cwd, command, alive: true, createdAt: Date.now() }
     const t: Term = { info, p, buf: '' }
@@ -92,8 +92,11 @@ export class PtyHost {
   resize(id: string, cols: number, rows: number): void {
     const t = this.terms.get(id)
     if (!t?.info.alive) return
+    const c = Math.max(20, Math.min(500, Math.floor(cols)))
+    const r = Math.max(5, Math.min(200, Math.floor(rows)))
+    if (t.p.cols === c && t.p.rows === r) return
     try {
-      t.p.resize(Math.max(20, Math.min(500, Math.floor(cols))), Math.max(5, Math.min(200, Math.floor(rows))))
+      t.p.resize(c, r)
     } catch {
       /* 이미 종료됨 */
     }
@@ -120,7 +123,7 @@ export class PtyHost {
   }
 
   /** 새 터미널을 만들고 렌더러에 "이 터미널을 보여 줘"를 알린다 */
-  open(opts: { cwd?: string; command?: string; title?: string }): TermInfo {
+  open(opts: { cwd?: string; command?: string; title?: string; env?: Record<string, string> }): TermInfo {
     const info = this.create(opts)
     this.broadcast('term:event', { type: 'open', id: info.id })
     return info

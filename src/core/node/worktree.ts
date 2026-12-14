@@ -135,3 +135,106 @@ export async function diffStatSince(dir: string, base = 'HEAD'): Promise<string>
     .filter(Boolean)
     .join('\n')
 }
+
+// ---------- 소스 관리: 커밋 → 원본에 합치기 / 푸시 + PR ----------
+
+export interface SourceStatus {
+  /** 워크트리에 커밋 안 된 변경 파일 수 */
+  uncommitted: number
+  /** 기준 커밋 이후 이 브랜치의 커밋 */
+  commits: { hash: string; subject: string }[]
+  /** 원본 저장소의 현재 브랜치 (합칠 대상) */
+  targetBranch: string
+  /** 원본 저장소에 커밋 안 된 변경 수 (합치기 전에 확인) */
+  targetDirty: number
+  /** 이 브랜치가 이미 대상 브랜치에 들어갔는지 */
+  merged: boolean
+  /** origin 원격이 있는지 (푸시·PR 가능 여부) */
+  hasRemote: boolean
+  remoteUrl?: string
+}
+
+/** 워크트리 브랜치의 소스 관리 상태 */
+export async function sourceStatus(info: WorktreeInfo): Promise<SourceStatus> {
+  const branchHead = (await git(info.path, ['rev-parse', 'HEAD'])).out.trim()
+  const [st, log, target, tdirty, remote] = await Promise.all([
+    git(info.path, ['status', '--porcelain']),
+    git(info.path, ['log', '--format=%h%x09%s', `${info.baseCommit}..HEAD`]),
+    git(info.repo, ['rev-parse', '--abbrev-ref', 'HEAD']),
+    git(info.repo, ['status', '--porcelain', '--untracked-files=no']),
+    git(info.repo, ['remote', 'get-url', 'origin'])
+  ])
+  const commits = log.out
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => {
+      const [hash, ...rest] = l.split('\t')
+      return { hash, subject: rest.join('\t') }
+    })
+  const targetBranch = target.ok ? target.out.trim() : ''
+  // squash로 합친 경우는 이력상 조상이 아니므로, 합칠 때의 브랜치 끝과 지금이 같으면 합쳐진 것으로 본다
+  const merged = commits.length > 0 && ((!!info.mergedBranchHead && info.mergedBranchHead === branchHead) || (await git(info.repo, ['merge-base', '--is-ancestor', info.branch, 'HEAD'])).ok)
+  return {
+    uncommitted: st.out.split('\n').filter(Boolean).length,
+    commits,
+    targetBranch,
+    targetDirty: tdirty.out.split('\n').filter(Boolean).length,
+    merged,
+    hasRemote: remote.ok && !!remote.out.trim(),
+    remoteUrl: remote.ok ? remote.out.trim().replace(/\/\/[^@/]+@/, '//') : undefined
+  }
+}
+
+/** 워크트리의 모든 변경(새 파일 포함)을 커밋. 작성자는 사용자의 git 설정을 따른다 */
+export async function commitAll(dir: string, message: string): Promise<string> {
+  const msg = message.trim()
+  if (!msg) throw new Error('커밋 메시지를 입력하세요.')
+  const add = await git(dir, ['add', '-A'])
+  if (!add.ok) throw new Error(`git add 실패: ${(add.err || add.out).trim().slice(0, 300)}`)
+  const c = await git(dir, ['commit', '-m', msg])
+  if (!c.ok) {
+    const out = (c.err || c.out).trim()
+    if (/nothing to commit/i.test(c.out + c.err)) throw new Error('커밋할 변경이 없습니다.')
+    if (/user\.(name|email)|Please tell me who you are/i.test(out)) throw new Error('git 사용자 이름·이메일이 설정되어 있지 않습니다. 터미널에서 git config --global user.name / user.email 을 설정하세요.')
+    throw new Error(`커밋 실패: ${out.slice(0, 300)}`)
+  }
+  return (await git(dir, ['rev-parse', '--short', 'HEAD'])).out.trim()
+}
+
+/**
+ * 원본 저장소의 현재 브랜치에 워크트리 브랜치를 합친다.
+ * - 원본에 커밋 안 된 (추적 중인) 변경이 있으면 거부
+ * - 충돌이 나면 합치기를 취소(merge --abort)하고 충돌 파일을 알려 준다 → 원본은 원래대로
+ * squash면 하나의 커밋으로 합친다.
+ */
+export async function mergeIntoTarget(info: WorktreeInfo, opts: { squash?: boolean; message?: string } = {}): Promise<{ ok: true; head: string; branchHead: string } | { ok: false; conflicts: string[]; message: string }> {
+  const st = await sourceStatus(info)
+  if (st.uncommitted) return { ok: false, conflicts: [], message: `워크트리에 커밋 안 된 변경이 ${st.uncommitted}개 있습니다. 먼저 커밋하세요.` }
+  if (!st.commits.length) return { ok: false, conflicts: [], message: '합칠 커밋이 없습니다.' }
+  if (st.targetDirty) return { ok: false, conflicts: [], message: `원본 저장소(${st.targetBranch})에 커밋 안 된 변경이 ${st.targetDirty}개 있어 합치지 않았습니다. 원본을 먼저 정리하세요.` }
+  if (st.targetBranch === info.branch) return { ok: false, conflicts: [], message: '원본이 같은 브랜치를 보고 있습니다.' }
+  const msg = opts.message?.trim() || `Merge ${info.branch}`
+  const r = opts.squash ? await git(info.repo, ['merge', '--squash', info.branch], 120_000) : await git(info.repo, ['merge', '--no-ff', '-m', msg, info.branch], 120_000)
+  if (!r.ok) {
+    const conflicts = (await git(info.repo, ['diff', '--name-only', '--diff-filter=U'])).out.split('\n').filter(Boolean)
+    if (opts.squash) await git(info.repo, ['reset', '--merge'])
+    else await git(info.repo, ['merge', '--abort'])
+    return { ok: false, conflicts, message: conflicts.length ? `충돌이 나서 합치기를 취소했습니다 (원본은 그대로): ${conflicts.slice(0, 8).join(', ')}` : `합치기 실패: ${(r.err || r.out).trim().slice(0, 300)}` }
+  }
+  if (opts.squash) {
+    // 이미 같은 내용이 들어가 있으면 squash로 바뀌는 게 없다
+    if ((await git(info.repo, ['diff', '--cached', '--quiet'])).ok) return { ok: false, conflicts: [], message: '이미 합쳐진 내용이라 바뀌는 것이 없습니다.' }
+    const c = await git(info.repo, ['commit', '-m', msg])
+    if (!c.ok) {
+      await git(info.repo, ['reset', '--merge'])
+      return { ok: false, conflicts: [], message: `squash 커밋 실패: ${(c.err || c.out).trim().slice(0, 300)}` }
+    }
+  }
+  return { ok: true, head: (await git(info.repo, ['rev-parse', '--short', 'HEAD'])).out.trim(), branchHead: (await git(info.path, ['rev-parse', 'HEAD'])).out.trim() }
+}
+
+/** origin에 브랜치 푸시 (사용자가 버튼을 눌렀을 때만 — 외부로 나가는 유일한 git 동작) */
+export async function pushBranch(info: WorktreeInfo): Promise<void> {
+  const r = await git(info.path, ['push', '-u', 'origin', info.branch], 180_000)
+  if (!r.ok) throw new Error(`푸시 실패: ${(r.err || r.out).trim().slice(-400)}`)
+}

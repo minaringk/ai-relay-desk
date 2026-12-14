@@ -109,6 +109,10 @@ export const tasks = {
   changes: (id: string) => call<TaskChanges>('tasks:changes', id),
   fileDiff: (id: string, file: string) => call<string>('tasks:fileDiff', id, file),
   removeWorktree: (id: string, deleteBranch: boolean) => call<Task>('tasks:removeWorktree', id, deleteBranch),
+  source: (id: string) => call<SourceInfo>('tasks:source', id),
+  commit: (id: string, message: string) => call<string>('tasks:commit', id, message),
+  merge: (id: string, opts: { squash?: boolean; message?: string }) => call<{ ok: true; head: string } | { ok: false; conflicts: string[]; message: string }>('tasks:merge', id, opts),
+  pushPr: (id: string, opts: { title: string; body?: string; draft?: boolean }) => call<string>('tasks:pushPr', id, opts),
   openFolder: (id: string, how: 'finder' | 'editor' | 'terminal') => call<string>('tasks:openFolder', id, how),
   /** 실행 중이면 대기열에 들어가고 지금 차례가 끝나면 이어서 보내짐. text 생략 = 대기열만 이어서 보내기 */
   send: (id: string, text?: string) => call<void>('tasks:send', id, text),
@@ -119,6 +123,19 @@ export const tasks = {
   setLedger: (id: string, ledger: string) => call<void>('tasks:setLedger', id, ledger),
   rename: (id: string, title: string) => call<void>('tasks:rename', id, title),
   respondApproval: (id: string, answer: 'allow' | 'always' | 'deny') => call<void>('approval:respond', id, answer)
+}
+
+export interface SourceInfo {
+  uncommitted: number
+  commits: { hash: string; subject: string }[]
+  targetBranch: string
+  targetDirty: number
+  merged: boolean
+  hasRemote: boolean
+  remoteUrl?: string
+  gh: boolean
+  prUrl?: string
+  mergedAt?: number
 }
 
 export interface TaskChanges {
@@ -211,5 +228,20 @@ export const term = {
   write: (id: string, data: string) => call<void>('term:write', id, data),
   resize: (id: string, cols: number, rows: number) => call<void>('term:resize', id, cols, rows),
   rename: (id: string, title: string) => call<void>('term:rename', id, title),
-  close: (id: string) => call<void>('term:close', id)
+  close: (id: string) => call<void>('term:close', id),
+  /** CLI 에이전트를 대화형으로 (폴더 또는 작업의 워크트리에서) */
+  launchAgent: (o: { providerId: string; cwd?: string; taskId?: string }) => call<TermInfo>('term:launchAgent', o),
+  /** 저장소에서 새 워크트리(작업 목록에도 추가)를 만들고 그 안에서 에이전트 실행 */
+  worktreeAgent: (o: { repoDir: string; title: string; providerId: string }) => call<Task>('term:worktreeAgent', o)
+}
+
+// ---------- 오케스트레이션 ----------
+export type { OrchState, OrchSubtask } from '@core/types'
+export const orch = {
+  create: (input: { title?: string; goal: string; workdir: string; plannerChain: string[]; workerChain: string[]; maxParallel?: number; verifyCommand?: string }) => call<Task>('orch:create', input),
+  replan: (id: string) => call<void>('orch:replan', id),
+  approve: (id: string, subtasks: { key: string; title: string; instructions: string; dependsOn: string[] }[]) => call<void>('orch:approve', id, subtasks),
+  resolve: (id: string, key: string, action: 'retry' | 'skip' | 'resolved') => call<void>('orch:resolve', id, key, action),
+  stop: (id: string) => call<void>('orch:stop', id),
+  resume: (id: string) => call<void>('orch:resume', id)
 }

@@ -1,11 +1,14 @@
 import { ChevronLeft, FolderOpen, GitBranch, RefreshCw, SquareTerminal, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { errMsg, tasks, type DiffFile, type TaskChanges, type TaskWithRun } from '../api'
+import { errMsg, tasks, term, type DiffFile, type ProviderStatus, type TaskChanges, type TaskWithRun } from '../api'
+import { agentChoices } from '../views/TerminalView'
+import { SourceControl } from './SourceControl'
 
 const STATUS_LABEL: Record<DiffFile['status'], string> = { A: '추가', M: '수정', D: '삭제', '?': '새 파일' }
 
 /** 작업의 변경 사항: 워크트리면 만든 시점 대비, 아니면 작업 폴더 저장소의 HEAD 대비 */
-export function ChangesPanel({ task, onCount }: { task: TaskWithRun; onCount?: (n: number) => void }) {
+export function ChangesPanel({ task, providers, onCount }: { task: TaskWithRun; providers: ProviderStatus[]; onCount?: (n: number) => void }) {
+  const agents = agentChoices(providers)
   const [data, setData] = useState<TaskChanges>()
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(false)
@@ -97,9 +100,32 @@ export function ChangesPanel({ task, onCount }: { task: TaskWithRun; onCount?: (
           </div>
           {!(wt?.removedAt) && (
             <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
-              <button className="btn small ghost" title="터미널" onClick={() => open('terminal')}>
-                <SquareTerminal className="ico" />
+              <button className="btn small ghost" title="이 폴더에서 Relay 터미널 열기" onClick={() => open('terminal')}>
+                <SquareTerminal className="ico" /> 터미널
               </button>
+              {agents.length > 0 && (
+                <select
+                  className="small"
+                  value=""
+                  title="이 폴더에서 에이전트를 대화형으로 띄웁니다 (Relay 터미널)"
+                  onChange={async (e) => {
+                    const id = e.target.value
+                    if (!id) return
+                    try {
+                      await term.launchAgent({ providerId: id, taskId: task.id })
+                    } catch (er) {
+                      setMsg(errMsg(er))
+                    }
+                  }}
+                >
+                  <option value="">에이전트 띄우기…</option>
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label.replace(/\s*\(.*\)$/, '')}
+                    </option>
+                  ))}
+                </select>
+              )}
               <button className="btn small ghost" title="Finder" onClick={() => open('finder')}>
                 <FolderOpen className="ico" />
               </button>
@@ -144,9 +170,7 @@ export function ChangesPanel({ task, onCount }: { task: TaskWithRun; onCount?: (
 
       {live && (
         <div className="changes-foot">
-          <div className="muted small">
-            반영하려면 원본 저장소에서 <span className="mono">git merge {wt.branch}</span> (에이전트가 커밋하지 않았다면 워크트리에서 먼저 커밋).
-          </div>
+          <SourceControl task={task} onChanged={() => void load()} />
           {!confirmRemove ? (
             <button className="btn small ghost" disabled={task.running} onClick={() => setConfirmRemove(true)}>
               <Trash2 className="ico" /> 워크트리 정리…

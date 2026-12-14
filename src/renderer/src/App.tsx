@@ -18,6 +18,19 @@ type View = { name: 'new' } | { name: 'task'; id: string } | { name: 'chat' } | 
 
 const FLOW_NAME: Record<string, string> = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester', panel: 'Panel' }
 
+/** 사이드바 목록: 오케스트레이션 하위 작업은 부모 바로 아래에 */
+function orderTasks(list: TaskWithRun[]): TaskWithRun[] {
+  const ids = new Set(list.map((t) => t.id))
+  const kids = new Map<string, TaskWithRun[]>()
+  for (const t of list) if (t.parentId && ids.has(t.parentId)) kids.set(t.parentId, [...(kids.get(t.parentId) ?? []), t])
+  const out: TaskWithRun[] = []
+  for (const t of list) {
+    if (t.parentId && ids.has(t.parentId)) continue
+    out.push(t, ...(kids.get(t.id) ?? []).sort((a, b) => a.createdAt - b.createdAt))
+  }
+  return out
+}
+
 /** 로고: 두 개의 엇갈린 막대 = 바통을 넘겨받는 두 주자 */
 function Mark() {
   return (
@@ -99,12 +112,12 @@ export function App() {
         <div className="eyebrow side-label">작업</div>
         <div className="sidebar-list">
           {taskList.length === 0 && <div className="muted small" style={{ padding: '6px 10px' }}>아직 작업이 없습니다.</div>}
-          {taskList.map((t) => (
-            <button key={t.id} className={`task-item ${view.name === 'task' && view.id === t.id ? 'active' : ''}`} onClick={() => nav({ name: 'task', id: t.id })} title={t.status}>
+          {orderTasks(taskList).map((t) => (
+            <button key={t.id} className={`task-item ${t.parentId ? 'child' : ''} ${view.name === 'task' && view.id === t.id ? 'active' : ''}`} onClick={() => nav({ name: 'task', id: t.id })} title={t.status}>
               <span className={`dot ${t.status}`} />
               <div className="t">{t.title}</div>
               <div className="s">
-                {FLOW_NAME[t.config.flow] ?? t.config.flow} · {new Date(t.updatedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                {t.orch ? `Orchestrate · ${t.orch.subtasks.filter((s) => s.status === 'merged' || s.status === 'skipped').length}/${t.orch.subtasks.length || '?'}` : FLOW_NAME[t.config.flow] ?? t.config.flow} · {new Date(t.updatedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
               </div>
             </button>
           ))}
@@ -141,6 +154,7 @@ export function App() {
             key={view.id}
             taskId={view.id}
             providers={providers}
+            openTask={(id) => nav({ name: 'task', id })}
             onDeleted={() => {
               void refreshTasks()
               nav({ name: 'new' })
@@ -151,6 +165,8 @@ export function App() {
         {view.name === 'usage' && <UsageView providers={providers} />}
         {view.name === 'terminal' && (
           <TerminalView
+            providers={providers}
+            onTaskCreated={() => void refreshTasks()}
             selected={view.id}
             onSelect={(id) => {
               lastTerm.current = id

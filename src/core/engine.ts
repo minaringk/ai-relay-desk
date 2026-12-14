@@ -31,6 +31,7 @@ import {
   type TaskConfig,
   type TimelineItem,
   type TimelineKind,
+  type OrchState,
   type WorktreeInfo
 } from './types'
 
@@ -164,13 +165,15 @@ export class Engine {
 
   // ---------------- 공개 API ----------------
 
-  createTask(input: { title?: string; goal: string; workdir?: string; worktree?: WorktreeInfo; config: TaskConfig }): Task {
+  createTask(input: { title?: string; goal: string; workdir?: string; worktree?: WorktreeInfo; parentId?: string; orch?: OrchState; config: TaskConfig }): Task {
     const t: Task = {
       id: this.newId(),
       title: input.title?.trim() || input.goal.trim().split('\n')[0].slice(0, 60),
       goal: input.goal.trim(),
       workdir: input.workdir || undefined,
       worktree: input.worktree,
+      parentId: input.parentId,
+      orch: input.orch,
       config: input.config,
       ledger: emptyLedger(input.goal),
       status: 'idle',
@@ -640,6 +643,17 @@ export class Engine {
     const t = this.deps.store.getTask(id)
     if (!t) throw new Error(`작업을 찾을 수 없습니다: ${id}`)
     return t
+  }
+
+  /** 바깥(오케스트레이터 등)에서 작업 필드를 바꾸고 화면에 알린다 */
+  patchTask(id: string, patch: Partial<Omit<Task, 'id'>>): Task {
+    const t = this.deps.store.updateTask(id, patch)
+    this.deps.emit({ type: 'task', task: t })
+    return t
+  }
+
+  getTask(id: string): Task | undefined {
+    return this.deps.store.getTask(id)
   }
 
   private setTask(id: string, patch: Partial<Omit<Task, 'id'>>): void {

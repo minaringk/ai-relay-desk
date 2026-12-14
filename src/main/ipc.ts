@@ -1,6 +1,10 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { createTaskWorktree, fileDiff, listChanges, removeTaskWorktree, repoInfo } from '../core/node/worktree'
+import { commitAll, createTaskWorktree, fileDiff, listChanges, mergeIntoTarget, pushBranch, removeTaskWorktree, repoInfo, sourceStatus } from '../core/node/worktree'
+import { detectBinary } from '../core/node/detect'
+import { Orchestrator } from '../core/orchestrator'
+import { nodeOrchDeps } from '../core/node/orchDeps'
+import { execFile } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FaultRule } from '../core/providers/faults'
@@ -15,6 +19,8 @@ import type { ExplorerQuery, ExplorerSource } from '../core/explorer/types'
 import { parseModelRef } from '../core/types'
 import type { Services } from './services'
 import type { PtyHost } from './ptyHost'
+import { accountEnv, type CliType } from '../core/node/cli'
+import { shellQuote } from '../core/explorer/open'
 
 function broadcast(channel: string, payload: unknown): void {
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload)
@@ -182,6 +188,54 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     if (!d.dir) throw new Error('git 저장소가 아닙니다.')
     return redactSecrets(await fileDiff(d.dir, String(file), d.base))
   })
+  // ---------- 소스 관리 (워크트리) ----------
+  const liveWorktree = (id: string) => {
+    const t = store.getTask(String(id))
+    if (!t?.worktree || t.worktree.removedAt) throw new Error('이 작업에는 워크트리가 없습니다.')
+    return t as typeof t & { worktree: NonNullable<typeof t.worktree> }
+  }
+  const saveWorktree = (id: string, patch: Partial<NonNullable<ReturnType<typeof store.getTask>>['worktree']>) => {
+    const t = liveWorktree(id)
+    const nt = store.updateTask(t.id, { worktree: { ...t.worktree, ...patch } })
+    broadcast('engine:event', { type: 'task', task: nt })
+    return nt
+  }
+  ipcMain.handle('tasks:source', async (_e, id: string) => {
+    const t = liveWorktree(id)
+    const gh = !!(await detectBinary('gh', process.env.PATH ?? '')).path
+    return { ...(await sourceStatus(t.worktree)), gh, prUrl: t.worktree.prUrl, mergedAt: t.worktree.mergedAt }
+  })
+  ipcMain.handle('tasks:commit', async (_e, id: string, message: string) => {
+    const t = liveWorktree(id)
+    if (engine.isRunning(t.id)) throw new Error('실행 중에는 커밋할 수 없습니다. 끝난 뒤에 하세요.')
+    return commitAll(t.worktree.path, String(message ?? ''))
+  })
+  ipcMain.handle('tasks:merge', async (_e, id: string, opts: { squash?: boolean; message?: string }) => {
+    const t = liveWorktree(id)
+    if (engine.isRunning(t.id)) throw new Error('실행 중에는 합칠 수 없습니다.')
+    const r = await mergeIntoTarget(t.worktree, { squash: !!opts?.squash, message: opts?.message })
+    if (r.ok) saveWorktree(t.id, { mergedAt: Date.now(), mergedHead: r.head, mergedBranchHead: r.branchHead })
+    return r
+  })
+  ipcMain.handle('tasks:pushPr', async (_e, id: string, opts: { title: string; body?: string; draft?: boolean }) => {
+    const t = liveWorktree(id)
+    if (engine.isRunning(t.id)) throw new Error('실행 중에는 푸시할 수 없습니다.')
+    const gh = (await detectBinary('gh', process.env.PATH ?? '')).path
+    if (!gh) throw new Error('gh CLI가 없어 PR을 만들 수 없습니다 (brew install gh 후 gh auth login).')
+    const st = await sourceStatus(t.worktree)
+    if (st.uncommitted) throw new Error(`커밋 안 된 변경이 ${st.uncommitted}개 있습니다. 먼저 커밋하세요.`)
+    if (!st.commits.length) throw new Error('PR로 보낼 커밋이 없습니다.')
+    await pushBranch(t.worktree)
+    const base = t.worktree.baseBranch && t.worktree.baseBranch !== 'HEAD' ? t.worktree.baseBranch : st.targetBranch
+    const args = ['pr', 'create', '--head', t.worktree.branch, '--base', base, '--title', String(opts?.title || t.title).slice(0, 200), '--body', String(opts?.body ?? '').slice(0, 20000) || `AI Relay Desk 작업: ${t.title}`]
+    if (opts?.draft) args.push('--draft')
+    const out = await new Promise<string>((res, rej) =>
+      execFile(gh, args, { cwd: t.worktree.path, timeout: 120_000, env: process.env }, (e, so, se) => (e ? rej(new Error(`PR 만들기 실패: ${String(se || e.message).trim().slice(-400)}`)) : res(String(so))))
+    )
+    const url = out.match(/https:\/\/\S+/)?.[0]
+    if (url) saveWorktree(t.id, { prUrl: url })
+    return url ?? out.trim()
+  })
   ipcMain.handle('tasks:removeWorktree', async (_e, id: string, deleteBranch: boolean) => {
     const t = store.getTask(String(id))
     if (!t?.worktree || t.worktree.removedAt) throw new Error('이 작업에는 워크트리가 없습니다.')
@@ -199,6 +253,8 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
   ipcMain.handle('tasks:stop', (_e, id: string) => engine.stop(id))
   ipcMain.handle('tasks:handoff', (_e, id: string, role: RoleName = 'worker') => engine.requestHandoff(id, role))
   ipcMain.handle('tasks:delete', (_e, id: string) => {
+    // 오케스트레이션 부모면 실행 중인 하위 작업도 멈춘다 (하위 작업 기록은 남김)
+    for (const s of store.getTask(id)?.orch?.subtasks ?? []) if (s.taskId && engine.isRunning(s.taskId)) engine.stop(s.taskId)
     engine.clearQueue(id)
     engine.stop(id)
     store.deleteTask(id)
@@ -282,7 +338,32 @@ export function registerDebugIpc(s: Services): void {
 }
 
 // ---------- Relay 안 터미널 ----------
-export function registerTermIpc(t: PtyHost): void {
+/** CLI 에이전트를 대화형으로 띄울 명령·환경 (계정별 설정 폴더 포함). 실행 파일 경로는 감지된 것만 */
+function agentLaunch(s: Services, providerId: string): { command: string; env: Record<string, string>; label: string } {
+  const cfg = s.config(providerId)
+  if (!cfg || !cfg.type.startsWith('cli-')) throw new Error('CLI 에이전트가 아닙니다.')
+  const path = s.cliStatus[cfg.id]?.path
+  if (!path) throw new Error(`${cfg.label}가 설치되어 있지 않습니다.`)
+  return { command: shellQuote(path), env: accountEnv(cfg.type as CliType, cfg.configDir) as Record<string, string>, label: cfg.label.replace(/\s*\(.*\)$/, '').replace(/\s+CLI$/, '') }
+}
+
+export function registerTermIpc(t: PtyHost, s: Services, host: EngineHost): void {
+  /** 에이전트 바로 띄우기: 폴더(또는 작업의 워크트리)에서 claude·codex 등을 대화형으로 */
+  ipcMain.handle('term:launchAgent', (_e, o: { providerId: string; cwd?: string; taskId?: string }) => {
+    const a = agentLaunch(s, String(o?.providerId))
+    const task = o?.taskId ? host.store.getTask(String(o.taskId)) : undefined
+    const cwd = task ? task.workdir : o?.cwd
+    return t.open({ cwd, command: a.command, env: a.env, title: `${a.label}${task ? ` · ${task.title}` : ''}`.slice(0, 60) })
+  })
+  /** 새 워크트리 + 에이전트: 저장소에서 작업 전용 워크트리를 만들고(작업 목록에도 추가) 그 안에서 에이전트 실행 */
+  ipcMain.handle('term:worktreeAgent', async (_e, o: { repoDir: string; title: string; providerId: string }) => {
+    const a = agentLaunch(s, String(o?.providerId))
+    const title = String(o?.title ?? '').trim() || `${a.label} 작업`
+    const { info, workdir } = await createTaskWorktree({ workdir: String(o?.repoDir ?? ''), root: join(s.dataDir, 'worktrees'), id: crypto.randomUUID(), title })
+    const task = host.engine.createTask({ title, goal: title, workdir, worktree: info, config: { flow: 'relay', roles: { worker: { chain: [`${o.providerId}:default`] } } } })
+    t.open({ cwd: workdir, command: a.command, env: a.env, title: `${a.label} · ${title}`.slice(0, 60) })
+    return task
+  })
   ipcMain.handle('term:list', () => t.list())
   ipcMain.handle('term:create', (_e, o: { cwd?: string; command?: string; title?: string; cols?: number; rows?: number }) => t.create({ cwd: o?.cwd, title: o?.title, cols: o?.cols, rows: o?.rows }))
   ipcMain.handle('term:buffer', (_e, id: string) => t.buffer(String(id)))
@@ -290,4 +371,52 @@ export function registerTermIpc(t: PtyHost): void {
   ipcMain.handle('term:resize', (_e, id: string, cols: number, rows: number) => t.resize(String(id), Number(cols), Number(rows)))
   ipcMain.handle('term:rename', (_e, id: string, title: string) => t.rename(String(id), String(title)))
   ipcMain.handle('term:close', (_e, id: string) => t.close(String(id)))
+}
+
+// ---------- 오케스트레이션 ----------
+export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
+  const { engine, store } = host
+  const root = join(s.dataDir, 'worktrees')
+  const o = new Orchestrator(nodeOrchDeps(engine, store, root))
+  // 앱을 다시 켰을 때 중단된 오케스트레이션 정리
+  o.recover(store.listTasks().filter((t) => t.orch).map((t) => t.id))
+
+  ipcMain.handle('orch:create', async (_e, input: { title?: string; goal: string; workdir: string; plannerChain: string[]; workerChain: string[]; maxParallel?: number; verifyCommand?: string }) => {
+    const goal = String(input?.goal ?? '').trim()
+    if (!goal) throw new Error('목표를 입력하세요.')
+    const planner = (input.plannerChain ?? []).filter(Boolean)
+    const workers = (input.workerChain ?? []).filter(Boolean)
+    if (!planner.length) throw new Error('계획 모델을 고르세요.')
+    if (!workers.length) throw new Error('하위 작업 모델을 고르세요.')
+    if (!input.workdir || !(await repoInfo(input.workdir))) throw new Error('오케스트레이션에는 git 저장소 작업 폴더가 필요합니다.')
+    const title = String(input.title ?? '').trim() || goal.split('\n')[0].slice(0, 60)
+    // 통합 브랜치: 하위 작업들이 여기로 합쳐지고, 마지막에 사람이 원본에 합친다
+    const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root, id: crypto.randomUUID(), title: `orch ${title}` })
+    const t = engine.createTask({
+      title,
+      goal,
+      workdir,
+      worktree: info,
+      config: { flow: 'relay', roles: { worker: { chain: planner } } },
+      orch: { phase: 'planning', workerChain: workers, maxParallel: Math.max(1, Math.min(6, Math.floor(input.maxParallel ?? 3))), verifyCommand: input.verifyCommand?.trim() || undefined, subtasks: [] }
+    })
+    void o.plan(t.id).catch((err) => console.error('[orch]', err))
+    return t
+  })
+  ipcMain.handle('orch:replan', (_e, id: string) => {
+    void o.plan(String(id)).catch((err) => console.error('[orch]', err))
+  })
+  ipcMain.handle('orch:approve', (_e, id: string, subtasks: { key: string; title: string; instructions: string; dependsOn: string[] }[]) => o.approve(String(id), Array.isArray(subtasks) ? subtasks : []))
+  ipcMain.handle('orch:resolve', (_e, id: string, key: string, action: 'retry' | 'skip' | 'resolved') => {
+    if (!['retry', 'skip', 'resolved'].includes(action)) throw new Error('잘못된 동작')
+    return o.resolve(String(id), String(key), action)
+  })
+  ipcMain.handle('orch:stop', (_e, id: string) => o.stop(String(id)))
+  ipcMain.handle('orch:resume', (_e, id: string) => {
+    const t = store.getTask(String(id))
+    if (!t?.orch || t.orch.phase !== 'stopped') return
+    engine.patchTask(t.id, { orch: { ...t.orch, phase: 'running' } })
+    return o.schedule(t.id)
+  })
+  return o
 }

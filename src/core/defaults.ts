@@ -9,6 +9,8 @@ export const BRAND: Record<ProviderType, string> = {
   gemini: 'Google',
   'cli-gemini': 'Google',
   'cli-antigravity': 'Google',
+  'cli-cursor': 'Cursor',
+  'cli-copilot': 'GitHub',
   'openai-compat': '호환',
   mock: 'Mock'
 }
@@ -23,6 +25,8 @@ export const NEEDS_KEY: Record<ProviderType, 'required' | 'optional' | 'none'> =
   'cli-codex': 'none',
   'cli-gemini': 'none',
   'cli-antigravity': 'none',
+  'cli-cursor': 'none',
+  'cli-copilot': 'none',
   mock: 'none'
 }
 
@@ -45,6 +49,10 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     enabled: true,
     models: ['default', 'gemini-4-neon-medium', 'gemini-4-neon-low', 'gemini-4-carbon-medium', 'claude-sonnet-5-5-medium', 'claude-sonnet-5-5-low', 'claude-opus-5-5-medium']
   },
+  // Cursor CLI (`cursor-agent`, 설치: curl https://cursor.com/install | bash, 로그인: cursor-agent login)
+  { id: 'cursor-cli', type: 'cli-cursor', label: 'Cursor CLI', enabled: true, models: ['default'] },
+  // GitHub Copilot CLI (`copilot`, 설치: npm i -g @github/copilot). gh 로그인 또는 copilot login
+  { id: 'copilot-cli', type: 'cli-copilot', label: 'GitHub Copilot CLI', enabled: true, models: ['default'] },
   { id: 'mock', type: 'mock', label: 'Mock (키 없이 테스트)', enabled: true, models: ['mock-a', 'mock-b'] },
   { id: 'mock-quota', type: 'mock', label: 'Mock (2번째 호출에 쿼터 소진)', enabled: true, models: ['mock-q'], mockFailAt: [{ call: 2, kind: 'quota' }] }
 ]

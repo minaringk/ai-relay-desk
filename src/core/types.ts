@@ -64,6 +64,8 @@ export type ProviderType =
   | 'cli-codex'
   | 'cli-gemini'
   | 'cli-antigravity'
+  | 'cli-cursor'
+  | 'cli-copilot'
   | 'mock'
 
 export interface ProviderConfig {

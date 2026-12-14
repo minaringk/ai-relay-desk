@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { claudeAllowRule, CliProvider, splitArgs, type CliOptions } from './cli'
+import { claudeAllowRule, CliProvider, splitArgs, type CliOptions, type CliType } from './cli'
 
 // 가짜 CLI: 받은 인자/stdin/cwd를 기록하고 FAKE_OUT 파일 내용을 stdout으로 출력
 let dir: string
@@ -28,7 +28,7 @@ process.stdin.on('end', () => {
   chmodSync(bin, 0o755)
 })
 
-function setup(type: 'cli-claude' | 'cli-codex' | 'cli-gemini' | 'cli-antigravity', lines: unknown[], env: Record<string, string> = {}, extraArgs?: string[], perm: Pick<CliOptions, 'commands' | 'commandAllow'> = {}) {
+function setup(type: CliType, lines: unknown[], env: Record<string, string> = {}, extraArgs?: string[], perm: Pick<CliOptions, 'commands' | 'commandAllow'> = {}) {
   const out = join(dir, `${type}-${Math.random()}.out`)
   const log = join(dir, `${type}-${Math.random()}.log`)
   writeFileSync(out, lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n')
@@ -252,5 +252,79 @@ describe('셸 명령 실행 권한 (설정 → 명령 실행)', () => {
     const d = await run('cli-claude', {})
     expect(d).not.toContain('--allowedTools')
     expect(d).toContain('acceptEdits')
+  })
+})
+
+describe('Cursor·Copilot 어댑터', () => {
+  it('copilot: 실제 관찰한 JSONL — delta 스트리밍, 최종 답, 출력 토큰, 권한 인자', async () => {
+    const { p, seen } = setup(
+      'cli-copilot',
+      [
+        { type: 'session.start', data: {} },
+        { type: 'assistant.message_start', data: { phase: 'commentary' } },
+        { type: 'assistant.message_delta', data: { deltaContent: '확인 중' } },
+        { type: 'assistant.message', data: { content: '확인 중', toolRequests: [{ name: 'bash' }], outputTokens: 3 } },
+        { type: 'tool.execution_start', data: { toolName: 'bash', arguments: { command: 'npm test' } } },
+        { type: 'assistant.message_start', data: { phase: 'final_answer' } },
+        { type: 'assistant.message_delta', data: { deltaContent: 'O' } },
+        { type: 'assistant.message_delta', data: { deltaContent: 'K' } },
+        { type: 'assistant.message', data: { content: 'OK', phase: 'final_answer', toolRequests: [], outputTokens: 5 } },
+        { type: 'result', exitCode: 0, usage: { premiumRequests: 1 } }
+      ],
+      {},
+      undefined,
+      { commands: 'allowlist', commandAllow: ['npm run', 'npx', 'shell(git status)'] }
+    )
+    const deltas: string[] = []
+    const statuses: string[] = []
+    const r = await p.run(req(dir), (e) => (e.type === 'text' ? deltas.push(e.delta) : statuses.push(e.message)), new AbortController().signal)
+    expect(r.error).toBeUndefined()
+    expect(r.text).toBe('OK')
+    expect(deltas.join('')).toBe('확인 중\n\nOK')
+    expect(statuses[0]).toBe('도구 사용: bash npm test')
+    expect(r.usage.output).toBe(8)
+    const a = seen().args
+    expect(a.slice(0, 2)).toEqual(['-p', expect.stringContaining('USER-TASK')])
+    expect(a[1]).toContain('SYS-PROMPT')
+    expect(a).toEqual(expect.arrayContaining(['--output-format', 'json', '--no-ask-user', '--model', 'sonnet']))
+    const allows = a.flatMap((x, i) => (x === '--allow-tool' ? [a[i + 1]] : []))
+    expect(allows).toEqual(['write', 'shell(npm run)', 'shell(npx:*)', 'shell(git status)'])
+  })
+
+  it('copilot: 작업 폴더 없으면 도구 허용 없음, 모두 허용은 --allow-all-tools', async () => {
+    const a = setup('cli-copilot', [{ type: 'result', exitCode: 0 }])
+    await a.p.run(req(), () => {}, new AbortController().signal)
+    expect(a.seen().args).not.toContain('--allow-tool')
+    const b = setup('cli-copilot', [{ type: 'result', exitCode: 0 }], {}, undefined, { commands: 'all' })
+    await b.p.run(req(dir), () => {}, new AbortController().signal)
+    expect(b.seen().args).toContain('--allow-all-tools')
+  })
+
+  it('cursor: stream-json — assistant 텍스트, 도구 상태, result가 최종 답, 인자', async () => {
+    const { p, seen } = setup('cli-cursor', [
+      { type: 'system', subtype: 'init', model: 'auto' },
+      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '보는 중' }] } },
+      { type: 'tool_call', subtype: 'started', tool_call: { shellToolCall: { args: { command: 'ls -la' } } } },
+      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '끝' }] } },
+      { type: 'result', subtype: 'success', is_error: false, result: '최종 답', usage: { inputTokens: 10, outputTokens: 4 } }
+    ])
+    const statuses: string[] = []
+    const r = await p.run(req(), (e) => e.type === 'status' && statuses.push(e.message), new AbortController().signal)
+    expect(r.text).toBe('최종 답')
+    expect(r.usage).toEqual({ input: 10, output: 4 })
+    expect(statuses[0]).toContain('shell ls -la')
+    const a = seen().args
+    expect(a).toEqual(expect.arrayContaining(['--output-format', 'stream-json', '--mode', 'ask', '--trust', '--model', 'sonnet']))
+    expect(a).not.toContain('--force')
+  })
+
+  it('cursor: 작업 폴더 있으면 ask 모드·신뢰 처리 안 함, 모두 허용은 --force, 오류 result → 오류', async () => {
+    const { p, seen } = setup('cli-cursor', [{ type: 'result', subtype: 'error', is_error: true, result: 'You have reached your usage limit' }], {}, undefined, { commands: 'all' })
+    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.error?.kind).toBe('quota')
+    const a = seen().args
+    expect(a).toContain('--force')
+    expect(a).not.toContain('--trust')
+    expect(a).toEqual(expect.arrayContaining(['--workspace', dir]))
   })
 })

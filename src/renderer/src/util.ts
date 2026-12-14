@@ -1,7 +1,7 @@
 import type { ProviderStatus } from './api'
 
 // 회사 고유색 계열 (Anthropic 주황, OpenAI 초록, Google 파랑). 같은 회사 모델끼리는 명도·채도로 구분
-const BRAND_HUES: Record<string, number> = { Anthropic: 16, OpenAI: 162, Google: 217 }
+const BRAND_HUES: Record<string, number> = { Anthropic: 16, OpenAI: 162, Google: 217, Cursor: 280, GitHub: 250 }
 
 function hash(s: string): number {
   let x = 2166136261

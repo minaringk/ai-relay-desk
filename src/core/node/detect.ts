@@ -82,7 +82,7 @@ export function suggestCliChain(
   hasApiKeys: boolean
 ): string[] {
   if (hasApiKeys) return []
-  const order = ['cli-claude', 'cli-codex', 'cli-gemini', 'cli-antigravity']
+  const order = ['cli-claude', 'cli-codex', 'cli-gemini', 'cli-antigravity', 'cli-cursor', 'cli-copilot']
   return clis
     .filter((c) => c.installed && c.loggedIn === true)
     .sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type))
@@ -121,4 +121,11 @@ export function parseAgyUsage(out: string): CliLogin & { buckets: AgyQuotaBucket
   } catch {
     return { buckets: [] }
   }
+}
+
+/** `cursor-agent status` → "Not logged in" 또는 "Logged in as …" */
+export function parseCursorStatus(out: string): CliLogin {
+  if (/not logged in|authentication required/i.test(out)) return { loggedIn: false, detail: '로그인 안 됨 (cursor-agent login)' }
+  const line = out.split('\n').find((l) => /logged in/i.test(l))?.replace(/^[^A-Za-z]*/, '').trim()
+  return line ? { loggedIn: true, detail: line.replace(/^Logged in as /i, '').slice(0, 60) } : {}
 }

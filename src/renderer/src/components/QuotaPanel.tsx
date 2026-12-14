@@ -27,7 +27,7 @@ export function Meter({ w }: { w?: LimitWindow }) {
 }
 
 /** 남은 양을 알 수 있는 CLI 종류 */
-const LIMIT_TYPES = ['cli-claude', 'cli-codex', 'cli-antigravity']
+const LIMIT_TYPES = ['cli-claude', 'cli-codex', 'cli-antigravity', 'cli-copilot']
 
 /** 사이드바 하단: 계정별 남은 양 (Orca처럼 한눈에) */
 export function QuotaPanel({ providers, onOpen }: { providers: ProviderStatus[]; onOpen: () => void }) {

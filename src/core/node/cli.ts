@@ -7,20 +7,22 @@ import { classifyError, normalizeError } from '../errors'
 import { parseClaudeRateLimitEvent, type LimitGroup } from '../limits'
 import type { CommandPolicy, ModelInfo, Provider, ProviderError, ProviderType, RunRequest, RunResult, StreamEvent, Usage } from '../types'
 
-export type CliType = Extract<ProviderType, 'cli-claude' | 'cli-codex' | 'cli-gemini' | 'cli-antigravity'>
+export type CliType = Extract<ProviderType, 'cli-claude' | 'cli-codex' | 'cli-gemini' | 'cli-antigravity' | 'cli-cursor' | 'cli-copilot'>
 
 export const CLI_BINARIES: Record<CliType, string> = {
   'cli-claude': 'claude',
   'cli-codex': 'codex',
   'cli-gemini': 'gemini',
-  'cli-antigravity': 'agy'
+  'cli-antigravity': 'agy',
+  'cli-cursor': 'cursor-agent',
+  'cli-copilot': 'copilot'
 }
 
 /**
  * 계정(로그인)별 설정 폴더를 지정하는 환경 변수. 같은 CLI로 여러 계정을 쓸 때 계정마다 폴더를 나눈다.
  * agy는 전용 변수가 없어 HOME을 바꾼다 (실험적: 인증이 키체인에 저장되면 계정이 섞일 수 있음).
  */
-export const CONFIG_DIR_ENV: Record<CliType, string> = {
+export const CONFIG_DIR_ENV: Partial<Record<CliType, string>> = {
   'cli-claude': 'CLAUDE_CONFIG_DIR',
   'cli-codex': 'CODEX_HOME',
   'cli-gemini': 'GEMINI_CLI_HOME',
@@ -28,14 +30,16 @@ export const CONFIG_DIR_ENV: Record<CliType, string> = {
 }
 
 /** 계정 설정 폴더 → 자식 프로세스 환경 변수 */
-export const accountEnv = (type: CliType, configDir?: string): NodeJS.ProcessEnv => (configDir ? { [CONFIG_DIR_ENV[type]]: configDir } : {})
+export const accountEnv = (type: CliType, configDir?: string): NodeJS.ProcessEnv => (configDir && CONFIG_DIR_ENV[type] ? { [CONFIG_DIR_ENV[type]!]: configDir } : {})
 
 /** 해당 계정으로 로그인하는 터미널 명령 (환경 변수 접두사는 호출 쪽에서 붙임) */
 export const LOGIN_ARGS: Record<CliType, string> = {
   'cli-claude': 'auth login',
   'cli-codex': 'login',
   'cli-gemini': '',
-  'cli-antigravity': 'login'
+  'cli-antigravity': 'login',
+  'cli-cursor': 'login',
+  'cli-copilot': 'login'
 }
 
 export interface CliOptions {
@@ -65,6 +69,8 @@ interface ParseState {
   error?: ProviderError
   /** 스트리밍 delta를 받았는지 (최종 결과 텍스트와 중복 방지) */
   streamed: boolean
+  /** 최종 답 (copilot: phase=final_answer 메시지) */
+  final?: string
 }
 
 interface CliSpec {
@@ -89,6 +95,13 @@ interface Perm {
 export function claudeAllowRule(entry: string): string {
   const e = entry.trim()
   return /^[A-Za-z]+(\(.*\))?$/.test(e) && /^[A-Z]/.test(e) ? e : `Bash(${e}:*)`
+}
+
+/** "npm run" → shell(npm run), "npx" → shell(npx:*). 이미 규칙 형식(shell(...), write)이면 그대로 */
+export function copilotAllowRule(entry: string): string {
+  const e = entry.trim()
+  if (/^[a-z]+(\(.*\))?$/.test(e) && (e.includes('(') || ['write', 'read', 'shell', 'url', 'memory'].includes(e))) return e
+  return /\s/.test(e) ? `shell(${e})` : `shell(${e}:*)`
 }
 
 const num = (v: unknown) => (typeof v === 'number' ? v : 0)
@@ -145,6 +158,113 @@ const SPECS: Record<CliType, CliSpec> = {
           if (!st.streamed) emit({ type: 'text', delta: r.response })
           st.text = r.response.trim()
         }
+      }
+    }
+  },
+
+  // cursor-agent -p "<prompt>" --output-format stream-json [--model m] [--mode ask] [--force]  (Cursor CLI)
+  // 이벤트: {type:'system',subtype:'init'} {type:'assistant',message:{content:[{type:'text',text}]}} {type:'tool_call',subtype:'started',tool_call:{shellToolCall:{args}}} {type:'result',result,is_error}
+  'cli-cursor': {
+    systemInArgs: false,
+    promptInArgs: true,
+    args: (model, hasWorkdir, cwd, _system, prompt, perm) => [
+      '-p',
+      prompt ?? '',
+      '--output-format',
+      'stream-json',
+      '--workspace',
+      cwd,
+      // 작업 폴더가 없으면 읽기 전용 질의응답 모드, 앱 전용 임시 폴더만 신뢰 처리
+      ...(hasWorkdir ? [] : ['--mode', 'ask', '--trust']),
+      // 모두 허용: 명령도 묻지 않고 실행
+      ...(perm?.policy === 'all' ? ['--force'] : []),
+      ...(model ? ['--model', model] : [])
+    ],
+    prompt: withSystem,
+    line(o, st, emit) {
+      if (o.type === 'assistant') {
+        const content = (o.message as any)?.content as any[] | undefined
+        const t = content?.filter((c) => c?.type === 'text').map((c) => String(c.text ?? '')).join('') ?? ''
+        if (t) {
+          st.text += t
+          st.streamed = true
+          emit({ type: 'text', delta: t })
+        }
+      } else if (o.type === 'tool_call' && o.subtype === 'started') {
+        const tc = (o.tool_call ?? {}) as Record<string, any>
+        const kind = Object.keys(tc)[0] ?? 'tool'
+        const cmd = tc[kind]?.args?.command ?? tc[kind]?.args?.path ?? ''
+        emit({ type: 'status', message: `도구 사용: ${kind.replace(/ToolCall$/, '')}${cmd ? ` ${String(cmd).slice(0, 80)}` : ''}` })
+      } else if (o.type === 'result') {
+        const u = (o.usage ?? {}) as Record<string, unknown>
+        st.usage.input = num(u.inputTokens) + num(u.input_tokens) + num(u.cacheReadTokens)
+        st.usage.output = num(u.outputTokens) + num(u.output_tokens)
+        st.stopReason = String(o.subtype ?? 'success')
+        if (o.is_error || (typeof o.subtype === 'string' && o.subtype !== 'success')) {
+          st.error = normalizeError({ message: String(o.result ?? o.error ?? o.subtype) })
+        } else if (typeof o.result === 'string' && o.result.trim()) {
+          st.text = o.result
+        }
+      } else if (o.type === 'error') {
+        st.error = normalizeError({ message: String((o as any).message ?? (o as any).error ?? 'cursor 오류') })
+      }
+    }
+  },
+
+  // copilot -p "<prompt>" --output-format json --no-ask-user [--allow-tool …] [--model m]  (GitHub Copilot CLI)
+  // 이벤트(JSONL, 실제 관찰): {type:'assistant.message_delta',data:{deltaContent}} {type:'assistant.message',data:{content,phase,outputTokens}} {type:'result',exitCode}
+  'cli-copilot': {
+    systemInArgs: false,
+    promptInArgs: true,
+    args: (model, hasWorkdir, _cwd, _system, prompt, perm) => [
+      '-p',
+      prompt ?? '',
+      '--output-format',
+      'json',
+      '--no-ask-user',
+      '--no-auto-update',
+      '--no-color',
+      // 작업 폴더가 있을 때만 파일 편집 허용 (-p 모드에서 허용되지 않은 도구는 거부됨). 모두 허용이면 모든 도구
+      ...(!hasWorkdir
+        ? []
+        : perm?.policy === 'all'
+          ? ['--allow-all-tools']
+          : ['--allow-tool', 'write', ...(perm?.policy === 'allowlist' ? perm.allow.flatMap((a) => ['--allow-tool', copilotAllowRule(a)]) : [])]),
+      ...(model ? ['--model', model] : [])
+    ],
+    prompt: withSystem,
+    line(o, st, emit) {
+      const d = (o.data ?? {}) as Record<string, any>
+      const t = String(o.type ?? '')
+      if (t === 'assistant.message_start') {
+        // 도구 사용 뒤 이어지는 새 메시지와 붙지 않게
+        if (st.text && !st.text.endsWith('\n')) {
+          st.text += '\n\n'
+          emit({ type: 'text', delta: '\n\n' })
+        }
+      } else if (t === 'assistant.message_delta' && typeof d.deltaContent === 'string') {
+        st.text += d.deltaContent
+        st.streamed = true
+        emit({ type: 'text', delta: d.deltaContent })
+      } else if (t === 'assistant.message') {
+        st.usage.output += num(d.outputTokens)
+        if (typeof d.content === 'string' && d.content) {
+          if (!st.streamed) {
+            st.text += d.content
+            emit({ type: 'text', delta: d.content })
+          }
+          if (d.phase === 'final_answer' || !d.toolRequests?.length) st.final = d.content
+        }
+      } else if (t === 'tool.execution_start') {
+        const cmd = d.arguments?.command ?? d.arguments?.path ?? ''
+        emit({ type: 'status', message: `도구 사용: ${d.toolName ?? '?'}${cmd ? ` ${String(cmd).slice(0, 80)}` : ''}` })
+      } else if (t === 'tool.execution_complete' && d.success === false) {
+        emit({ type: 'status', message: `도구 거부·실패: ${String(d.error?.message ?? d.result?.content ?? '').slice(0, 120)}` })
+      } else if (t === 'session.error' || t === 'error') {
+        st.error = normalizeError({ message: String(d.message ?? d.error ?? (o as any).message ?? 'copilot 오류') })
+      } else if (t === 'result') {
+        st.stopReason = num(o.exitCode) === 0 ? 'end_turn' : 'error'
+        if (st.final) st.text = st.final
       }
     }
   },

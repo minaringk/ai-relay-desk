@@ -6,11 +6,11 @@ import { accountEnv, CLI_BINARIES, CliProvider, LOGIN_ARGS, CONFIG_DIR_ENV, spli
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { expireWindows, parseAgyUsageLimits, type AccountLimits } from '../core/limits'
+import { expireWindows, parseAgyUsageLimits, parseCopilotUser, type AccountLimits } from '../core/limits'
 import { readCodexLimits } from '../core/node/limits'
 import { JsonFile } from '../core/node/settingsFile'
 import { shellQuote } from '../core/explorer/open'
-import { buildPath, detectBinary, parseAgyUsage, parseClaudeAuthStatus, parseCodexLoginStatus, suggestCliChain, type CliLogin } from '../core/node/detect'
+import { buildPath, detectBinary, parseAgyUsage, parseClaudeAuthStatus, parseCodexLoginStatus, parseCursorStatus, suggestCliChain, type CliLogin } from '../core/node/detect'
 import { quotaGroupOf } from '../core/quota'
 import { withFaults, type FaultRule } from '../core/providers/faults'
 import { DEFAULT_SETTINGS } from '../core/defaults'
@@ -170,6 +170,7 @@ export class Services {
     const base = st.providers.find((p) => p.id === baseId)
     if (!base) throw new Error('프로바이더를 찾을 수 없습니다.')
     if (base.type === 'mock') throw new Error('Mock에는 계정을 추가할 수 없습니다.')
+    if (base.type.startsWith('cli-') && !CONFIG_DIR_ENV[base.type as CliType]) throw new Error(`${base.label}는 아직 계정을 나눠 쓸 수 없습니다 (계정별 설정 폴더를 지정하는 방법이 확인되지 않음).`)
     const name = label.trim()
     if (!name) throw new Error('계정 이름을 입력하세요.')
     const root = base.id.split('~')[0]
@@ -216,7 +217,7 @@ export class Services {
     if (!cfg || !cfg.type.startsWith('cli-')) throw new Error('CLI 계정만 터미널 로그인을 지원합니다.')
     const type = cfg.type as CliType
     const bin = this.cliStatus[id]?.path ?? CLI_BINARIES[type]
-    const env = cfg.configDir ? `${CONFIG_DIR_ENV[type]}=${shellQuote(cfg.configDir)} ` : ''
+    const env = cfg.configDir && CONFIG_DIR_ENV[type] ? `${CONFIG_DIR_ENV[type]}=${shellQuote(cfg.configDir)} ` : ''
     const args = LOGIN_ARGS[type]
     return `${env}${shellQuote(bin)}${args ? ' ' + args : ''}`
   }
@@ -248,6 +249,12 @@ export class Services {
           if (cfg.type === 'cli-codex') {
             const l = readCodexLimits(cfg.id, cfg.configDir ?? join(homedir(), '.codex'))
             if (l) this.recordLimits(l)
+          } else if (cfg.type === 'cli-copilot') {
+            const u = await copilotUser()
+            if (u) {
+              const r = parseCopilotUser(u)
+              if (r.groups.length) this.recordLimits({ providerId: cfg.id, source: 'copilot-api', groups: r.groups, plan: r.plan, updatedAt: Date.now() })
+            }
           } else if (cfg.type === 'cli-antigravity') {
             const r = await run(this.cliStatus[cfg.id].path!, ['usage', '--json'], accountEnv('cli-antigravity', cfg.configDir))
             const groups = parseAgyUsageLimits(r.out)
@@ -318,6 +325,26 @@ function run(cmd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<
   return new Promise((r) => execFile(cmd, args, { timeout: 15_000, env: { ...process.env, ...env } }, (e, out, err) => r({ ok: !e, out: `${out ?? ''}\n${err ?? ''}` })))
 }
 
+/**
+ * GitHub Copilot 계정 정보 (한도·플랜). gh CLI의 로그인으로 GitHub에 조회한다 — copilot CLI가 쓰는 것과 같은 계정 정보.
+ * 토큰은 gh가 다루고 이 앱은 보지 않는다. 결과는 15초 동안 재사용.
+ */
+let copilotCache: { at: number; v: unknown } | undefined
+async function copilotUser(): Promise<unknown | undefined> {
+  if (copilotCache && Date.now() - copilotCache.at < 15_000) return copilotCache.v
+  const gh = (await detectBinary('gh', process.env.PATH ?? '')).path
+  if (!gh) return undefined
+  const r = await run(gh, ['api', 'copilot_internal/user'])
+  try {
+    const v = JSON.parse(r.out.slice(r.out.indexOf('{'))) as Record<string, unknown>
+    if (!r.ok || !v.quota_snapshots) return undefined
+    copilotCache = { at: Date.now(), v }
+    return v
+  } catch {
+    return undefined
+  }
+}
+
 /** CLI 로그인 상태. 인증 파일 내용은 읽지 않고, CLI의 상태 명령 또는 파일 존재 여부만 본다 */
 async function detectLogin(type: CliType, path: string, configDir?: string): Promise<CliLogin> {
   const env = accountEnv(type, configDir)
@@ -334,6 +361,17 @@ async function detectLogin(type: CliType, path: string, configDir?: string): Pro
       return existsSync(`${configDir ?? homedir()}/.gemini/oauth_creds.json`) || process.env.GEMINI_API_KEY
         ? { detail: '인증 정보 있음 (사용 가능 여부는 연결 테스트로 확인)' }
         : { loggedIn: false, detail: '로그인 정보 없음' }
+    case 'cli-cursor': {
+      const r = await run(path, ['status'], env)
+      return parseCursorStatus(r.out)
+    }
+    case 'cli-copilot': {
+      // copilot은 상태 명령이 없어 gh 계정의 Copilot 정보로 확인 (copilot login으로만 로그인했다면 확인 불가)
+      const u = await copilotUser()
+      if (!u) return { detail: '확인 불가 (gh 로그인 또는 copilot login 필요할 수 있음)' }
+      const r = parseCopilotUser(u)
+      return { loggedIn: true, detail: [r.login, r.plan].filter(Boolean).join(' · ') }
+    }
     case 'cli-antigravity': {
       // `agy usage --json`: 로그인 여부와 모델군별 남은 한도 (쿼터를 쓰지 않는 조회)
       const r = await run(path, ['usage', '--json'], env)

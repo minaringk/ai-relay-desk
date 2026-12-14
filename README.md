@@ -223,6 +223,13 @@ src/
    - **모두 허용**(위험): claude `bypassPermissions`, codex 샌드박스 해제, gemini yolo, agy 권한 자동 승인.
    - codex·gemini·agy의 "물어보기"는 아직 지원하지 않습니다.
 
+31. **Cursor CLI, GitHub Copilot CLI 연결**
+   - Cursor: `cursor-agent -p --output-format stream-json`으로 실행합니다. 설치는 `curl https://cursor.com/install | bash`, 로그인은 `cursor-agent login`입니다. 작업 폴더가 없으면 읽기 전용(`--mode ask`)으로 실행하고, "모두 허용"이면 `--force`를 붙입니다.
+   - Copilot: `copilot -p --output-format json`으로 실행합니다. 설치는 `npm i -g @github/copilot`이고, gh 로그인 계정을 씁니다. 작업 폴더가 있으면 파일 편집(`--allow-tool write`)을 허용하고, 허용 목록은 `--allow-tool shell(...)`으로 넘깁니다.
+   - Copilot 남은 양: gh 계정의 Copilot 정보(`gh api copilot_internal/user`)에서 월간 Chat·Premium 한도와 초기화 날짜를 읽습니다. 토큰은 gh가 다루고 앱은 보지 않습니다.
+   - 두 CLI 모두 아직 계정 추가(계정별 설정 폴더)와 "물어보기"는 지원하지 않습니다.
+32. **한도 초기화까지 남은 시간**: 사이드바의 막대마다 "2일 15시간 후 초기화"처럼 표시하고 1분마다 갱신합니다.
+
 ## 남은 일
 
 - 탐색기: 소스 경로 직접 지정, Orca 본문 100개 넘는 항목 페이지 넘기기, 아주 긴 목록의 가상 스크롤, Claude/Codex 서브에이전트 대화 펼쳐 보기

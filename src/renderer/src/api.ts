@@ -39,7 +39,7 @@ const bridge = (window as unknown as { api: Bridge }).api
 const call = <T,>(channel: string, ...args: unknown[]) => bridge.invoke(channel, ...args) as Promise<T>
 
 export const api = {
-  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event' | 'term:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
+  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event' | 'term:event' | 'automations:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
   settings: {
     get: () => call<Settings>('settings:get'),
     set: (s: Settings) => call<Settings>('settings:set', s)
@@ -125,6 +125,7 @@ export const tasks = {
   remove: (id: string) => call<void>('tasks:delete', id),
   setLedger: (id: string, ledger: string) => call<void>('tasks:setLedger', id, ledger),
   rename: (id: string, title: string) => call<void>('tasks:rename', id, title),
+  setMemo: (id: string, text: string) => call<void>('tasks:setMemo', id, text),
   respondApproval: (id: string, answer: 'allow' | 'always' | 'deny') => call<void>('approval:respond', id, answer)
 }
 
@@ -248,6 +249,8 @@ export const orch = {
   stop: (id: string) => call<void>('orch:stop', id),
   /** 하위 작업의 질문에 답하기 */
   answer: (id: string, key: string, text: string) => call<void>('orch:answer', id, key, text),
+  /** 공유 메모판에 올리기 (실행 중인 작업자에게 전달) */
+  post: (id: string, text: string) => call<void>('orch:post', id, text),
   resume: (id: string) => call<void>('orch:resume', id)
 }
 
@@ -269,3 +272,21 @@ export const cleanup = {
   preview: () => call<CleanupCandidate[]>('cleanup:preview'),
   run: () => call<{ removed: number; skipped: number; errors: string[] }>('cleanup:run')
 }
+
+// ---------- 예약 실행 ----------
+import type { Automation, AutomationRun } from '@core/types'
+export type { Automation, AutomationRun }
+export type AutomationInput = Omit<Automation, 'id' | 'createdAt' | 'nextRun' | 'lastRun'> & { id?: string }
+export const automations = {
+  get: () => call<{ automations: Automation[]; runs: AutomationRun[] }>('automations:get'),
+  save: (input: AutomationInput) => call<Automation>('automations:save', input),
+  remove: (id: string) => call<void>('automations:remove', id),
+  setEnabled: (id: string, enabled: boolean) => call<void>('automations:setEnabled', id, enabled),
+  runNow: (id: string) => call<AutomationRun>('automations:runNow', id),
+  cancel: (runId: string) => call<void>('automations:cancel', runId)
+}
+
+// ---------- 포트 감지 ----------
+import type { ListenPort } from '@core/ports'
+export type { ListenPort }
+export const ports = { list: () => call<ListenPort[]>('ports:list') }

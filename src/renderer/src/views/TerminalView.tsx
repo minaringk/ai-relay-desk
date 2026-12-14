@@ -3,7 +3,8 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { Bot, Columns2, FolderOpen, GitBranch, Plus, SquareTerminal, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { api, errMsg, term, type ProviderStatus, type TermEvent, type TermInfo } from '../api'
+import { api, errMsg, term, type ListenPort, type ProviderStatus, type TermEvent, type TermInfo } from '../api'
+import { PortChips, usePorts } from '../components/Ports'
 
 /** 대화형으로 띄울 수 있는 CLI 에이전트 (설치·사용 중인 것만) */
 export const agentChoices = (providers: ProviderStatus[]) => providers.filter((p) => p.type.startsWith('cli-') && p.enabled && p.cliPath)
@@ -18,6 +19,8 @@ export function TerminalView({ providers, selected, onSelect, onTaskCreated }: {
   const [focus, setFocus] = useState<'left' | 'right'>('left')
   const [menu, setMenu] = useState<'' | 'agent' | 'worktree'>('')
   const agents = agentChoices(providers)
+  const portList = usePorts()
+  const [renaming, setRenaming] = useState<string>()
 
   useEffect(() => {
     void term.list().then((l) => {
@@ -63,7 +66,27 @@ export function TerminalView({ providers, selected, onSelect, onTaskCreated }: {
             title={`${t.cwd}${t.command ? `\n$ ${t.command}` : ''}`}
           >
             {t.command ? <Bot className="ico" /> : <SquareTerminal className="ico" />}
-            <span className="t">{t.title}</span>
+            {renaming === t.id ? (
+              <input
+                className="rename"
+                autoFocus
+                defaultValue={t.title}
+                onClick={(e) => e.stopPropagation()}
+                onBlur={(e) => {
+                  void term.rename(t.id, e.target.value)
+                  setRenaming(undefined)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) (e.target as HTMLInputElement).blur()
+                  if (e.key === 'Escape') setRenaming(undefined)
+                }}
+              />
+            ) : (
+              <span className="t" onDoubleClick={(e) => (e.stopPropagation(), setRenaming(t.id))} title="두 번 눌러 이름 바꾸기">
+                {t.title}
+              </span>
+            )}
+            {portList.some((p) => p.termId === t.id) && <span className="dot-port" title="서버 포트 열림" />}
             <button
               className="x"
               title="닫기 (실행 중인 프로그램도 종료)"
@@ -139,8 +162,8 @@ export function TerminalView({ providers, selected, onSelect, onTaskCreated }: {
       {err && <div className="errors small" style={{ margin: 8 }}>{err}</div>}
       {leftInfo || right !== undefined ? (
         <div className={`term-panes ${right !== undefined ? 'split' : ''}`}>
-          <Pane info={leftInfo} focused={focus === 'left' && right !== undefined} onFocus={() => setFocus('left')} />
-          {right !== undefined && <Pane info={rightInfo} focused={focus === 'right'} onFocus={() => setFocus('right')} />}
+          <Pane info={leftInfo} ports={portList.filter((p) => p.termId === leftInfo?.id)} focused={focus === 'left' && right !== undefined} onFocus={() => setFocus('left')} />
+          {right !== undefined && <Pane info={rightInfo} ports={portList.filter((p) => p.termId === rightInfo?.id)} focused={focus === 'right'} onFocus={() => setFocus('right')} />}
         </div>
       ) : (
         <div className="term-empty">
@@ -163,10 +186,10 @@ export function TerminalView({ providers, selected, onSelect, onTaskCreated }: {
   )
 }
 
-function Pane({ info, focused, onFocus }: { info?: TermInfo; focused: boolean; onFocus: () => void }) {
+function Pane({ info, ports, focused, onFocus }: { info?: TermInfo; ports: ListenPort[]; focused: boolean; onFocus: () => void }) {
   return (
     <div className={`term-pane ${focused ? 'focused' : ''}`} onMouseDown={onFocus}>
-      {info ? <XTerm key={info.id} info={info} /> : <div className="term-empty small muted">위 탭을 눌러 이 칸에 터미널을 띄우세요.</div>}
+      {info ? <XTerm key={info.id} info={info} ports={ports} /> : <div className="term-empty small muted">위 탭을 눌러 이 칸에 터미널을 띄우세요.</div>}
     </div>
   )
 }
@@ -233,7 +256,7 @@ function WorktreeAgentForm({ agents, onDone, onError }: { agents: ProviderStatus
 }
 
 /** xterm 하나: 최근 출력부터 이어 붙이고, 입력·크기 변경을 메인 프로세스로 */
-function XTerm({ info }: { info: TermInfo }) {
+function XTerm({ info, ports }: { info: TermInfo; ports: ListenPort[] }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const css = getComputedStyle(document.documentElement)
@@ -292,8 +315,11 @@ function XTerm({ info }: { info: TermInfo }) {
   return (
     <div className="term-wrap">
       <div className="term-meta mono small muted" title={info.cwd}>
-        {info.title} · {info.cwd}
-        {!info.alive && ' · 종료됨'}
+        <span className="cwd">
+          {info.title} · {info.cwd}
+          {!info.alive && ' · 종료됨'}
+        </span>
+        <PortChips list={ports} />
       </div>
       <div className="term-host" ref={ref} />
     </div>

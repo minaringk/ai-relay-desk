@@ -2,7 +2,7 @@
 // 워크트리를 따로 만들어 병렬 실행 → 끝나면 통합 브랜치에 합침(의존하는 작업은 앞 작업이 합쳐진 뒤 시작)
 // → 충돌·실패는 사람이 결정(다시 / 건너뛰기 / 직접 해결) → 모두 끝나면 통합 워크트리를 원본에 합치는 것은 사람이.
 // git·파일 작업은 deps로 주입한다 (테스트는 실제 git 임시 저장소 + Mock 모델).
-import type { Engine } from './engine'
+import { extractNotes, type Engine } from './engine'
 import type { OrchState, OrchSubtask, Task, WorktreeInfo } from './types'
 
 export interface OrchDeps {
@@ -19,6 +19,8 @@ export interface OrchDeps {
   resetClean(dir: string): Promise<void>
   /** 작업 타임라인의 마지막 모델 답 (계획 JSON 읽기용) */
   lastAssistantText(taskId: string): string | undefined
+  /** 작업 타임라인의 모델 답들 (공유 메모 읽기용) */
+  assistantItems(taskId: string): { id: string; content: string }[]
 }
 
 export const MAX_SUBTASKS = 8
@@ -110,11 +112,14 @@ export function childPrompt(parent: Task, s: OrchSubtask, depResults: { title: s
     '',
     `# 네 하위 작업: ${s.title}\n${s.instructions}`,
     others.length ? `\n# 다른 하위 작업 (다른 작업자가 다른 브랜치에서 동시에 진행 — 이 범위는 건드리지 마라)\n${others.join('\n')}` : '',
+    // 공유 메모판 (다른 작업자·사람이 남긴 알림)
+    parent.orch?.board?.length ? `\n# 공유 메모판\n${parent.orch.board.slice(-10).map((b) => `- [${b.from}] ${b.text}`).join('\n')}` : '',
     // 먼저 끝나 이미 합쳐진 작업들의 결과 요약 (이 작업은 그 결과 위에서 시작한다)
     depResults.length ? `\n# 먼저 끝난 작업의 결과 (이미 이 브랜치에 들어와 있음)\n${depResults.map((d) => `## ${d.title}\n${d.summary}`).join('\n\n')}` : '',
     '',
     '끝나면 무엇을 바꿨는지와 확인한 방법을 짧게 정리해라. 커밋은 하지 않아도 된다(앱이 커밋해서 합친다).',
-    '사람만 정할 수 있는 결정이 없어 진행할 수 없으면, 추측하지 말고 답 마지막 줄에 `QUESTION: <질문>`을 적고 멈춰라. 답을 받으면 이어서 한다.'
+    '사람만 정할 수 있는 결정이 없어 진행할 수 없으면, 추측하지 말고 답 마지막 줄에 `QUESTION: <질문>`을 적고 멈춰라. 답을 받으면 이어서 한다.',
+    '다른 작업자가 알아야 할 것(바꾼 함수 이름·인터페이스, 새로 만든 공용 파일 등)이 있으면 `NOTE: <내용>` 줄로 남겨라. 동시에 일하는 작업자에게 전달된다.'
   ].join('\n')
 }
 
@@ -229,12 +234,44 @@ export class Orchestrator {
     }
   }
 
+  /** 공유 메모판에 올리고, 실행 중인 다른 작업자에게 전달 (지금 차례가 끝나면 이어서 받음) */
+  private postBoard(id: string, from: string, fromKey: string | undefined, notes: string[]): void {
+    if (!notes.length) return
+    const t = this.get(id)
+    const board = [...(t.orch.board ?? []), ...notes.map((text) => ({ from, text, at: Date.now() }))].slice(-50)
+    this.save(id, { ...t.orch, board })
+    for (const s of t.orch.subtasks) {
+      if (s.key === fromKey || s.status !== 'running' || !s.taskId || !this.d.engine.isRunning(s.taskId)) continue
+      void this.d.engine.submit(s.taskId, `# 공유 메모 (${from})\n${notes.map((n) => `- ${n}`).join('\n')}\n\n이 내용을 반영해서 네 하위 작업을 이어서 진행해라. 반영할 게 없으면 짧게 확인만 해라.`).catch(() => undefined)
+    }
+  }
+
+  /** 사람이 모든 작업자에게 알리기 */
+  post(id: string, text: string): Promise<void> {
+    return this.lock(id, async () => {
+      if (!text.trim()) throw new Error('내용을 입력하세요.')
+      this.postBoard(id, '사람', undefined, [text.trim().slice(0, 1000)])
+    })
+  }
+
+  /** 하위 작업의 새 답에서 NOTE: 줄을 메모판으로 옮긴다 */
+  private harvest(id: string, key: string): void {
+    const s = this.get(id).orch.subtasks.find((x) => x.key === key)
+    if (!s?.taskId) return
+    const seen = new Set(s.harvested ?? [])
+    const fresh = this.d.assistantItems(s.taskId).filter((i) => !seen.has(i.id))
+    if (!fresh.length) return
+    this.setSub(id, key, { harvested: [...seen, ...fresh.map((i) => i.id)].slice(-200) })
+    this.postBoard(id, s.title, key, fresh.flatMap((i) => extractNotes(i.content)))
+  }
+
   /** 하위 작업 실행이 끝났을 때: 성공이면 커밋해서 통합 브랜치에 합치고 다음 작업을 시작 */
   onChildFinished(id: string, key: string): Promise<void> {
     return this.lock(id, async () => {
       const parent = this.get(id)
       const s = parent.orch.subtasks.find((x) => x.key === key)
       if (!s?.taskId || s.status !== 'running') return
+      this.harvest(id, key)
       const child = this.d.engine.getTask(s.taskId)
       if (!child?.worktree) return
       if (child.status !== 'done') {

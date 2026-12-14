@@ -118,6 +118,17 @@ export function extractQuestion(text: string): string | undefined {
   return undefined
 }
 
+/** 답에서 "NOTE: …" / "공유: …" 줄 → 다른 작업자에게 알릴 메모 (코드 블록 안은 무시) */
+export function extractNotes(text: string): string[] {
+  return text
+    .replace(/```[\s\S]*?```/g, '')
+    .split('\n')
+    .map((l) => /^\s*(?:[-*]\s*)?(?:\*\*)?(?:NOTE|공유)(?:\*\*)?\s*[:：]\s*(.+)$/i.exec(l)?.[1]?.trim())
+    .filter((x): x is string => !!x)
+    .map((x) => x.slice(0, 500))
+    .slice(0, 5)
+}
+
 export function chainFor(config: TaskConfig, role: RoleName): string[] {
   return config.roles[role]?.chain.filter(Boolean) ?? []
 }
@@ -278,6 +289,13 @@ export class Engine {
     // 새 메시지는 남아 있던 질문에 대한 답으로 본다
     this.setTask(taskId, { status: 'running', question: undefined })
     const userItem = this.addItem(taskId, 'user', text)
+    // 사람이 남긴 메모가 새로 바뀌었으면 이번 요청에 붙여 전달
+    const memo = task.memo
+    if (memo?.text.trim() && (!memo.deliveredAt || memo.updatedAt > memo.deliveredAt)) {
+      text = `${text}\n\n# 사람이 남긴 작업 메모 (참고해서 진행)\n${memo.text.trim()}`
+      this.setTask(taskId, { memo: { ...memo, deliveredAt: this.now() } })
+      this.addItem(taskId, 'system', '작업 메모를 작업자에게 전달했습니다.')
+    }
     let ok = false
     try {
       switch (task.config.flow) {

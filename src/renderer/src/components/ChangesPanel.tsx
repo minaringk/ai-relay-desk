@@ -3,12 +3,14 @@ import { useCallback, useEffect, useState } from 'react'
 import { errMsg, tasks, term, type DiffFile, type ProviderStatus, type TaskChanges, type TaskWithRun } from '../api'
 import { agentChoices } from '../views/TerminalView'
 import { SourceControl } from './SourceControl'
+import { PortChips, usePorts } from './Ports'
 
 const STATUS_LABEL: Record<DiffFile['status'], string> = { A: '추가', M: '수정', D: '삭제', '?': '새 파일' }
 
 /** 작업의 변경 사항: 워크트리면 만든 시점 대비, 아니면 작업 폴더 저장소의 HEAD 대비 */
 export function ChangesPanel({ task, providers, onCount, onOpenFile }: { task: TaskWithRun; providers: ProviderStatus[]; onCount?: (n: number) => void; onOpenFile?: (f: string) => void }) {
   const agents = agentChoices(providers)
+  const taskPorts = usePorts().filter((p) => p.taskIds.includes(task.id))
   const [data, setData] = useState<TaskChanges>()
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(false)
@@ -138,6 +140,12 @@ export function ChangesPanel({ task, providers, onCount, onOpenFile }: { task: T
               <button className="btn small ghost" title="에디터" onClick={() => open('editor')}>
                 에디터
               </button>
+            </div>
+          )}
+          {taskPorts.length > 0 && (
+            <div className="row small" style={{ gap: 6 }}>
+              <span className="muted">실행 중인 서버</span>
+              <PortChips list={taskPorts} />
             </div>
           )}
           {msg && <div className="small muted">{msg}</div>}

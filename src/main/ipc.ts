@@ -4,6 +4,7 @@ import { commitAll, createTaskWorktree, fileDiff, listChanges, listRefs, mergeIn
 import { detectBinary } from '../core/node/detect'
 import { filterFiles, listFiles, readText, writeText } from '../core/node/files'
 import { Orchestrator } from '../core/orchestrator'
+import { attributePorts, parseLsofCwd, parseLsofListen, parsePs } from '../core/ports'
 import { nodeOrchDeps } from '../core/node/orchDeps'
 import { execFile } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
@@ -21,6 +22,8 @@ import { parseModelRef } from '../core/types'
 import type { Services } from './services'
 import type { PtyHost } from './ptyHost'
 import type { Projects } from './projects'
+import type { Automations } from './automations'
+import { createTaskFrom, type NewTaskInput } from './taskFactory'
 import { accountEnv, type CliType } from '../core/node/cli'
 import { shellQuote } from '../core/explorer/open'
 
@@ -160,18 +163,7 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     return { task: { ...task, running: engine.isRunning(id) }, items: store.listItems(id), usage, cost, queue: engine.getQueue(id) }
   })
   ipcMain.handle('tasks:validate', (_e, config: TaskConfig, workdir?: string) => validateTaskConfig(config, workdir))
-  ipcMain.handle('tasks:create', async (_e, input: { title?: string; goal: string; workdir?: string; config: TaskConfig; isolate?: boolean }) => {
-    const v = validateTaskConfig(input.config, input.workdir)
-    if (v.errors.length) throw new Error(v.errors.join('\n'))
-    const { isolate, ...rest } = input
-    // 작업 전용 git 워크트리: 원본 폴더는 그대로 두고 새 브랜치에서 일한다
-    if (isolate && input.workdir) {
-      const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root: join(s.dataDir, 'worktrees'), id: crypto.randomUUID(), title: input.title || input.goal, baseRef: await s.projects?.baseRefFor(input.workdir) })
-      return engine.createTask({ ...rest, workdir, worktree: info })
-    }
-    if (input.workdir) void s.projects?.touch(input.workdir)
-    return engine.createTask(rest)
-  })
+  ipcMain.handle('tasks:create', (_e, input: NewTaskInput) => createTaskFrom(s, host, input))
   ipcMain.handle('tasks:repoInfo', (_e, dir: string) => repoInfo(String(dir ?? '')))
   /** 변경 사항: 워크트리면 만든 시점 대비, 아니면 작업 폴더 저장소의 HEAD 대비 */
   const diffTarget = async (id: string) => {
@@ -287,6 +279,13 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
   })
   ipcMain.handle('tasks:setLedger', (_e, id: string, ledger: string) => {
     const t = store.updateTask(id, { ledger })
+    broadcast('engine:event', { type: 'task', task: t })
+  })
+  ipcMain.handle('tasks:setMemo', (_e, id: string, text: string) => {
+    const cur = store.getTask(String(id))
+    if (!cur) throw new Error('작업이 없습니다.')
+    const body = String(text ?? '').slice(0, 10_000)
+    const t = store.updateTask(cur.id, { memo: body.trim() ? { text: body, updatedAt: Date.now(), deliveredAt: cur.memo?.text === body ? cur.memo.deliveredAt : undefined } : undefined })
     broadcast('engine:event', { type: 'task', task: t })
   })
   ipcMain.handle('tasks:rename', (_e, id: string, title: string) => {
@@ -438,6 +437,7 @@ export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
     return o.resolve(String(id), String(key), action)
   })
   ipcMain.handle('orch:stop', (_e, id: string) => o.stop(String(id)))
+  ipcMain.handle('orch:post', (_e, id: string, text: string) => o.post(String(id), String(text ?? '')))
   ipcMain.handle('orch:answer', (_e, id: string, key: string, text: string) => o.answer(String(id), String(key), String(text ?? '')))
   ipcMain.handle('orch:resume', (_e, id: string) => {
     const t = store.getTask(String(id))
@@ -463,4 +463,30 @@ export function registerProjectIpc(p: Projects): void {
   ipcMain.handle('cleanup:setRule', (_e, patch: { olderThanDays?: number; auto?: boolean }) => p.setRule(patch ?? {}))
   ipcMain.handle('cleanup:preview', () => p.preview())
   ipcMain.handle('cleanup:run', () => p.run())
+}
+
+// ---------- 예약 실행 ----------
+export function registerAutomationIpc(a: Automations): void {
+  ipcMain.handle('automations:get', () => a.snapshot())
+  ipcMain.handle('automations:save', (_e, input: Parameters<Automations['save']>[0]) => a.save(input))
+  ipcMain.handle('automations:remove', (_e, id: string) => a.remove(String(id)))
+  ipcMain.handle('automations:setEnabled', (_e, id: string, enabled: boolean) => a.setEnabled(String(id), !!enabled))
+  ipcMain.handle('automations:runNow', (_e, id: string) => a.runNow(String(id), 'manual'))
+  ipcMain.handle('automations:cancel', (_e, runId: string) => a.cancel(String(runId)))
+}
+
+// ---------- 포트 감지 ----------
+const run = (cmd: string, args: string[]) => new Promise<string>((r) => execFile(cmd, args, { timeout: 8_000, maxBuffer: 8 * 1024 * 1024 }, (_e, out) => r(String(out ?? ''))))
+export function registerPortsIpc(t: PtyHost, host: EngineHost): void {
+  ipcMain.handle('ports:list', async () => {
+    const listens = parseLsofListen(await run('/usr/sbin/lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn']))
+    if (!listens.length) return []
+    const pids = [...new Set(listens.map((l) => l.pid))]
+    const [ps, cwdOut] = await Promise.all([run('/bin/ps', ['-axo', 'pid=,ppid=']), run('/usr/sbin/lsof', ['-a', '-d', 'cwd', '-Fn', '-p', pids.join(',')])])
+    const tasks = host.store
+      .listTasks()
+      .map((x) => ({ id: x.id, dir: x.worktree && !x.worktree.removedAt ? x.worktree.path : x.workdir }))
+      .filter((x): x is { id: string; dir: string } => !!x.dir)
+    return attributePorts(listens, { parent: parsePs(ps), cwd: parseLsofCwd(cwdOut), terms: t.pids(), tasks })
+  })
 }

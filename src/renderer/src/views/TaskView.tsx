@@ -2,7 +2,7 @@ import { AlertTriangle, Clock, Download, Folder, MessageCircleQuestion, Play, X 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
-import { api, tasks, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
+import { api, tasks, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
 import { Markdown } from '../components/Markdown'
 import { Resizer, useStoredSize } from '../components/Resizer'
 import { ChangesPanel } from '../components/ChangesPanel'
@@ -14,7 +14,7 @@ const FLOW_LABEL = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester 
 const STATUS_LABEL = { idle: '대기', running: '실행 중', done: '완료', error: '오류', stopped: '중지됨' }
 const ROLE_LABEL: Record<RoleName, string> = { worker: 'WORKER', reviewer: 'REVIEWER', tester: 'TESTER', judge: 'JUDGE' }
 
-export function TaskView({ taskId, providers, onDeleted, openTask }: { taskId: string; providers: ProviderStatus[]; onDeleted: () => void; openTask: (id: string) => void }) {
+export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomation }: { taskId: string; providers: ProviderStatus[]; onDeleted: () => void; openTask: (id: string) => void; makeAutomation?: (draft: AutomationInput) => void }) {
   const [task, setTask] = useState<TaskWithRun | null>(null)
   const [items, setItems] = useState<TimelineItem[]>([])
   const [usage, setUsage] = useState<{ rows: UsageRow[]; cost: number }>({ rows: [], cost: 0 })
@@ -127,6 +127,22 @@ export function TaskView({ taskId, providers, onDeleted, openTask }: { taskId: s
         {running && (
           <button className="btn danger" onClick={() => tasks.stop(taskId)}>
             중지
+          </button>
+        )}
+        {makeAutomation && !task.orch && !task.parentId && (
+          <button
+            className="btn ghost"
+            title="이 작업의 목표·폴더·모델 설정으로 예약 실행을 만듭니다"
+            onClick={() =>
+              makeAutomation({
+                name: task.title.replace(/^⏱\s*/, '').replace(/\s·\s[\d. :오전후]+$/, ''),
+                enabled: true,
+                schedule: { kind: 'daily', time: '09:00' },
+                template: { goal: task.goal, workdir: task.worktree ? task.worktree.repo : task.workdir, isolate: !!task.worktree, config: task.config }
+              })
+            }
+          >
+            예약으로 만들기
           </button>
         )}
         <button
@@ -283,6 +299,7 @@ export function TaskView({ taskId, providers, onDeleted, openTask }: { taskId: s
             />
           ) : editLedger === null ? (
             <div className="ledger-body">
+              <MemoBox task={task} />
               {task.workdir && <div className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }}><Folder className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {task.workdir}</div>}
               <Markdown text={task.ledger} />
             </div>
@@ -364,4 +381,41 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
       )
     }
   }
+}
+
+/** 사람이 남기는 작업 메모: 저장하면 다음 실행 때 작업자에게 한 번 전달 */
+function MemoBox({ task }: { task: TaskWithRun }) {
+  const [text, setText] = useState(task.memo?.text ?? '')
+  const [open, setOpen] = useState(!!task.memo)
+  useEffect(() => {
+    setText(task.memo?.text ?? '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [task.id])
+  const dirty = text !== (task.memo?.text ?? '')
+  const pending = task.memo && (!task.memo.deliveredAt || task.memo.updatedAt > task.memo.deliveredAt)
+  if (!open)
+    return (
+      <button className="link-btn small" style={{ marginBottom: 8 }} onClick={() => setOpen(true)}>
+        + 작업 메모 (다음 실행 때 작업자에게 전달)
+      </button>
+    )
+  return (
+    <div className="memo-box">
+      <div className="row small" style={{ justifyContent: 'space-between' }}>
+        <span className="eyebrow">작업 메모</span>
+        <span className="muted">{dirty ? '저장 안 됨' : pending ? '다음 실행 때 전달' : task.memo ? '전달됨' : ''}</span>
+      </div>
+      <textarea rows={3} value={text} placeholder="예: 공개 API 이름은 바꾸지 말 것, 테스트는 pnpm test" onChange={(e) => setText(e.target.value)} />
+      {dirty && (
+        <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+          <button className="btn small ghost" onClick={() => setText(task.memo?.text ?? '')}>
+            되돌리기
+          </button>
+          <button className="btn small primary" onClick={() => void tasks.setMemo(task.id, text)}>
+            저장
+          </button>
+        </div>
+      )}
+    </div>
+  )
 }

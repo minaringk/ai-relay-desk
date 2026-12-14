@@ -235,6 +235,8 @@ export interface OrchSubtask {
   /** 실행 중·끝난 하위 Task id */
   taskId?: string
   note?: string
+  /** 메모판에 옮긴 답(타임라인 항목 id) */
+  harvested?: string[]
 }
 export type OrchPhase = 'planning' | 'review' | 'running' | 'gate' | 'done' | 'stopped'
 export interface OrchState {
@@ -247,6 +249,8 @@ export interface OrchState {
   subtasks: OrchSubtask[]
   /** 계획을 읽지 못했을 때 이유 */
   planError?: string
+  /** 공유 메모판: 작업자(NOTE: 줄)·사람이 남긴 알림. 실행 중인 다른 작업자에게 전달되고 나중에 시작하는 작업의 프롬프트에 들어감 */
+  board?: { from: string; text: string; at: number }[]
   /** 사람이 결정해야 하는 것 (계획 승인, 충돌, 실패, 최종 확인) */
   gate?: { kind: 'plan' | 'conflict' | 'failed' | 'question' | 'final'; subKey?: string; message: string }
 }
@@ -259,6 +263,8 @@ export interface Task {
   orch?: OrchState
   /** 작업자가 사람에게 남긴 질문 (답을 보내면 지워짐) */
   question?: { text: string; at: number }
+  /** 사람이 남긴 작업 메모: 바뀌면 다음 실행 때 작업자에게 전달 */
+  memo?: { text: string; updatedAt: number; deliveredAt?: number }
   title: string
   goal: string
   workdir?: string
@@ -307,4 +313,30 @@ export interface PendingHandoff {
   reason: HandoffReason
   /** 이전 모델이 Ledger를 갱신하지 못해 새 모델이 요약부터 해야 함 */
   needsSummary: boolean
+}
+
+// ---------- 예약 실행 ----------
+import type { Schedule } from './schedule'
+export interface Automation {
+  id: string
+  name: string
+  enabled: boolean
+  schedule: Schedule
+  /** 실행할 때마다 이 설정으로 새 작업을 만든다 */
+  template: { goal: string; title?: string; workdir?: string; isolate?: boolean; config: TaskConfig }
+  createdAt: number
+  nextRun?: number
+  lastRun?: number
+}
+export interface AutomationRun {
+  id: string
+  automationId: string
+  name: string
+  startedAt: number
+  finishedAt?: number
+  /** missed: 앱이 꺼져 있어 놓친 실행을 켤 때 한 번 실행 */
+  trigger: 'schedule' | 'manual' | 'missed'
+  status: 'running' | 'done' | 'error' | 'stopped' | 'skipped'
+  taskId?: string
+  note?: string
 }

@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { EngineHost } from './engineHost'
 import { ExplorerHost } from './explorerHost'
 import { Projects } from './projects'
-import { registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
+import { Automations } from './automations'
+import { registerAutomationIpc, registerPortsIpc, registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -106,10 +107,15 @@ app.whenReady().then(async () => {
   services.projects = projects
   registerProjectIpc(projects)
   if (!process.env['RELAY_SMOKE']) projects.startAuto()
+  const automations = new Automations(services, engineHost)
+  registerAutomationIpc(automations)
+  if (!process.env['RELAY_SMOKE']) automations.start()
+  app.on('will-quit', () => automations.stop())
   const explorer = new ExplorerHost(services, engineHost)
   const terms = new PtyHost()
   explorer.pty = terms
   registerTermIpc(terms, services, engineHost)
+  registerPortsIpc(terms, engineHost)
   app.on('will-quit', () => terms.dispose())
   registerExplorerIpc(services, explorer)
   // 탐색기 인덱스는 시작 직후 백그라운드에서 증분 갱신 → 이후 폴더 감시

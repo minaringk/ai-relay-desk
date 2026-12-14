@@ -96,3 +96,22 @@ describe('작업자 질문 감지', () => {
     expect(h.store.getTask(t.id)!.question).toBeUndefined()
   })
 })
+
+describe('작업 메모', () => {
+  it('바뀐 메모는 다음 실행에 한 번만 붙고, NOTE 줄 추출', async () => {
+    const { extractNotes } = await import('./engine')
+    expect(extractNotes('끝\nNOTE: a 바꿈\n- 공유: b 추가\n```\nNOTE: 무시\n```')).toEqual(['a 바꿈', 'b 추가'])
+    const { MockProvider } = await import('./providers/mock')
+    const { makeHarness, relayConfig } = await import('./testkit')
+    const seen: string[] = []
+    const h = makeHarness([new MockProvider({ id: 'm', script: (req) => (seen.push(req.messages[req.messages.length - 1].content), { text: 'ok' }) })])
+    const t = h.engine.createTask({ goal: 'g', config: relayConfig(['m:x']) })
+    h.store.updateTask(t.id, { memo: { text: '한국어로 답해 주세요', updatedAt: 1 } })
+    await h.engine.send(t.id, 'one')
+    await h.engine.send(t.id, 'two')
+    expect(seen[0]).toContain('# 사람이 남긴 작업 메모')
+    expect(seen[0]).toContain('한국어로 답해 주세요')
+    expect(seen[1]).not.toContain('작업 메모')
+    expect(h.store.listItems(t.id).filter((i) => i.kind === 'user').map((i) => i.content)).toEqual(['one', 'two'])
+  })
+})

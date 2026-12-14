@@ -181,6 +181,45 @@ export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; 
           })}
         </div>
       )}
+      {o.phase !== 'review' && o.phase !== 'planning' && <BoardBox task={task} />}
+      {err && <div className="errors small">{err}</div>}
+    </div>
+  )
+}
+
+/** 공유 메모판: 작업자가 NOTE: 줄로 남긴 것 + 사람이 올린 것. 실행 중인 작업자에게 전달됨 */
+function BoardBox({ task }: { task: TaskWithRun }) {
+  const board = task.orch?.board ?? []
+  const [text, setText] = useState('')
+  const [err, setErr] = useState('')
+  const live = task.orch?.phase === 'running' || task.orch?.phase === 'gate'
+  const post = async () => {
+    if (!text.trim()) return
+    setErr('')
+    try {
+      await orch.post(task.id, text)
+      setText('')
+    } catch (e) {
+      setErr(errMsg(e))
+    }
+  }
+  return (
+    <div className="board">
+      <div className="eyebrow">공유 메모판 {board.length ? `· ${board.length}` : ''}</div>
+      {board.length === 0 && <div className="muted small">작업자가 `NOTE:` 줄로 남긴 알림(바꾼 인터페이스 등)이 여기 모이고, 동시에 일하는 다른 작업자에게 전달됩니다.</div>}
+      {board.slice(-8).map((b, i) => (
+        <div key={i} className="small board-msg">
+          <span className={`from ${b.from === '사람' ? 'human' : ''}`}>{b.from}</span> {b.text}
+        </div>
+      ))}
+      {live && (
+        <div className="row" style={{ gap: 6 }}>
+          <input value={text} placeholder="모든 작업자에게 알리기 (실행 중인 작업자는 지금 차례가 끝나면 받음)" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void post()} />
+          <button className="btn small" disabled={!text.trim()} onClick={() => void post()}>
+            <Send className="ico" /> 알리기
+          </button>
+        </div>
+      )}
       {err && <div className="errors small">{err}</div>}
     </div>
   )

@@ -88,3 +88,37 @@ export function suggestCliChain(
     .sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type))
     .map((c) => `${c.id}:default`)
 }
+
+export interface AgyQuotaBucket {
+  group: string
+  window: string
+  remaining: number | null
+  resetsAt?: string
+}
+
+/**
+ * `agy usage --json` → 로그인 여부 + 모델군별 남은 한도.
+ * 형식(실제 관찰): {status:'SUCCESS', command:{data:{groups:[{name, buckets:[{window, remaining_fraction, reset_time}]}]}}}
+ */
+export function parseAgyUsage(out: string): CliLogin & { buckets: AgyQuotaBucket[] } {
+  try {
+    const j = JSON.parse(out) as { status?: string; command?: { data?: { groups?: { name: string; buckets?: { window?: string; remaining_fraction?: number | null; reset_time?: string }[] }[] } } }
+    if (String(j.status).toUpperCase() !== 'SUCCESS') return { loggedIn: false, detail: '로그인 필요 (agy login)', buckets: [] }
+    const buckets: AgyQuotaBucket[] = []
+    for (const g of j.command?.data?.groups ?? [])
+      for (const b of g.buckets ?? []) buckets.push({ group: g.name, window: b.window ?? '', remaining: typeof b.remaining_fraction === 'number' ? b.remaining_fraction : null, resetsAt: b.reset_time || undefined })
+    // 그룹별로 가장 빡빡한(남은 비율이 가장 낮은) 한도만 요약
+    const byGroup = new Map<string, AgyQuotaBucket>()
+    for (const b of buckets) {
+      if (b.remaining == null) continue
+      const cur = byGroup.get(b.group)
+      if (!cur || b.remaining < (cur.remaining ?? 1)) byGroup.set(b.group, b)
+    }
+    const detail = [...byGroup.values()]
+      .map((b) => `${b.group.replace(/ models?/i, '')} ${Math.round((b.remaining ?? 0) * 100)}%${b.remaining === 0 && b.resetsAt ? ` (${new Date(b.resetsAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 초기화)` : ''}`)
+      .join(' · ')
+    return { loggedIn: true, detail: detail || '로그인됨', buckets }
+  } catch {
+    return { buckets: [] }
+  }
+}

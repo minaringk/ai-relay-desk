@@ -5,7 +5,8 @@ import { CLI_BINARIES, CliProvider, splitArgs, type CliType } from '../core/node
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { buildPath, detectBinary, parseClaudeAuthStatus, parseCodexLoginStatus, suggestCliChain, type CliLogin } from '../core/node/detect'
+import { buildPath, detectBinary, parseAgyUsage, parseClaudeAuthStatus, parseCodexLoginStatus, suggestCliChain, type CliLogin } from '../core/node/detect'
+import { quotaGroupOf } from '../core/quota'
 import { withFaults, type FaultRule } from '../core/providers/faults'
 import { DEFAULT_SETTINGS } from '../core/defaults'
 import { createProvider, type FactoryExtras } from '../core/node/factory'
@@ -119,6 +120,11 @@ export class Services {
     return chain
   }
 
+  /** 엔진의 "같은 쿼터 그룹 건너뛰기"용 */
+  quotaGroupOf(ref: string): string {
+    return quotaGroupOf(ref, this.config(ref.slice(0, ref.indexOf(':')))?.type)
+  }
+
   invalidate(id?: string): void {
     if (id) this.cache.delete(id)
     else this.cache.clear()
@@ -175,7 +181,11 @@ async function detectLogin(type: CliType, path: string): Promise<CliLogin> {
       return existsSync(`${homedir()}/.gemini/oauth_creds.json`) || process.env.GEMINI_API_KEY
         ? { detail: '인증 정보 있음 (사용 가능 여부는 연결 테스트로 확인)' }
         : { loggedIn: false, detail: '로그인 정보 없음' }
-    case 'cli-antigravity':
-      return { detail: '로그인 여부는 연결 테스트로 확인' }
+    case 'cli-antigravity': {
+      // `agy usage --json`: 로그인 여부와 모델군별 남은 한도 (쿼터를 쓰지 않는 조회)
+      const r = await run(path, ['usage', '--json'])
+      const u = parseAgyUsage(r.out.split('\n').find((l) => l.trim().startsWith('{')) ?? '')
+      return { loggedIn: u.loggedIn, detail: u.detail }
+    }
   }
 }

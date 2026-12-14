@@ -35,8 +35,16 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
   { id: 'lmstudio', type: 'openai-compat', label: 'LM Studio (로컬)', enabled: false, baseUrl: 'http://localhost:1234/v1', models: [] },
   { id: 'claude-cli', type: 'cli-claude', label: 'Claude Code CLI', enabled: true, models: ['default', 'opus', 'sonnet', 'haiku'] },
   { id: 'codex-cli', type: 'cli-codex', label: 'Codex CLI', enabled: true, models: ['default'] },
-  { id: 'gemini-cli', type: 'cli-gemini', label: 'Gemini CLI', enabled: true, models: ['default', 'gemini-2.5-pro', 'gemini-2.5-flash'] },
-  { id: 'antigravity-cli', type: 'cli-antigravity', label: 'Antigravity CLI (agy)', enabled: true, models: ['default'] },
+  // Google 계정(개인) 로그인 방식은 Google 쪽에서 지원 종료 → 기본으로 끄고 Antigravity(agy)를 Google 경로로 사용
+  { id: 'gemini-cli', type: 'cli-gemini', label: 'Gemini CLI (개인 Google 로그인 지원 종료 — agy 권장)', enabled: false, models: ['default', 'gemini-2.5-pro', 'gemini-2.5-flash'] },
+  // 모델 목록은 연결 테스트 때 `agy models`로 갱신. 쿼터는 모델군별(Gemini / Claude·GPT)
+  {
+    id: 'antigravity-cli',
+    type: 'cli-antigravity',
+    label: 'Antigravity CLI (agy)',
+    enabled: true,
+    models: ['default', 'gemini-4-neon-medium', 'gemini-4-neon-low', 'gemini-4-carbon-medium', 'claude-sonnet-5-5-medium', 'claude-sonnet-5-5-low', 'claude-opus-5-5-medium']
+  },
   { id: 'mock', type: 'mock', label: 'Mock (키 없이 테스트)', enabled: true, models: ['mock-a', 'mock-b'] },
   { id: 'mock-quota', type: 'mock', label: 'Mock (2번째 호출에 쿼터 소진)', enabled: true, models: ['mock-q'], mockFailAt: [{ call: 2, kind: 'quota' }] }
 ]

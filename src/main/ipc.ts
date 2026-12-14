@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { FaultRule } from '../core/providers/faults'
 import { validateTaskConfig } from '../core/engine'
 import { redactSecrets } from '../core/explorer/redact'
+import { agyQuotaFamily } from '../core/quota'
 import { estimateCost } from '../core/pricing'
 import type { ChatMessage, RoleName, Settings, TaskConfig } from '../core/types'
 import type { EngineHost } from './engineHost'
@@ -52,11 +53,29 @@ export function registerIpc(s: Services): void {
     if (p.kind === 'cli') {
       // CLI는 모델 목록 API가 없으므로 짧은 실제 호출로 로그인·플랜까지 확인 (구독 사용량을 조금 씀)
       const t0 = Date.now()
-      const r = await p.run({ model: model ?? 'default', messages: [{ role: 'user', content: 'Reply with exactly: OK' }] }, () => {}, AbortSignal.timeout(180_000))
+      const ping = (m: string) => p.run({ model: m, messages: [{ role: 'user', content: 'Reply with exactly: OK' }] }, () => {}, AbortSignal.timeout(180_000))
+      let r = await ping(model ?? 'default')
+      let note = ''
+      // agy는 모델군별 한도: 기본(Gemini) 모델 한도가 소진됐으면 Claude/GPT 모델로 다시 확인
+      if (r.error?.kind === 'quota' && s.config(providerId)?.type === 'cli-antigravity' && !model) {
+        const alt = (await p.listModels()).map((m) => m.id).find((id) => agyQuotaFamily(id) === 'claude-gpt')
+        if (alt) {
+          const r2 = await ping(alt)
+          if (!r2.error) {
+            note = ` · Gemini 모델 한도 소진, ${alt}로 확인`
+            r = r2
+          }
+        }
+      }
       const sec = ((Date.now() - t0) / 1000).toFixed(1)
+      // 모델 목록을 주는 CLI(agy models)는 목록을 설정에 반영 — 쿼터가 없어도 목록은 갱신
+      const models = (await p.listModels()).map((m) => m.id)
+      const st = s.settings.get()
+      if (models.length > 1) s.settings.set({ ...st, providers: st.providers.map((c) => (c.id === providerId ? { ...c, models } : c)) })
+      await s.detectClis().catch(() => undefined)
       return r.error
-        ? { ok: false, error: `[${r.error.kind}] ${redactSecrets(r.error.message).slice(0, 500)} (${sec}s)` }
-        : { ok: true, models: (await p.listModels()).map((m) => m.id), reply: r.text.slice(0, 80), seconds: Number(sec) }
+        ? { ok: false, models, error: `[${r.error.kind}] ${redactSecrets(r.error.message).slice(0, 500)} (${sec}s)` }
+        : { ok: true, models, reply: r.text.slice(0, 80) + note, seconds: Number(sec) }
     }
     try {
       const models = (await p.listModels()).map((m) => m.id)
@@ -175,7 +194,7 @@ export function registerDebugIpc(s: Services): void {
   if (process.env['RELAY_REAL'] !== '1' && !process.env['RELAY_SMOKE']) return
   ipcMain.handle('debug:env', () => ({
     real: process.env['RELAY_REAL'] === '1',
-    steps: (process.env['RELAY_REAL_STEPS'] ?? 'a,b,c,d,d2,e').split(','),
+    steps: (process.env['RELAY_REAL_STEPS'] ?? 'a,b,c,d,d2,e,g').split(','),
     chats: process.env['RELAY_REAL_CHATS']?.split(',')
   }))
   ipcMain.handle('debug:setFaults', (_e, rules: FaultRule[]) => {

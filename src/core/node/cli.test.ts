@@ -163,12 +163,18 @@ describe('Gemini 계정 문제 / 임시 폴더 신뢰', () => {
 describe('agy (Antigravity) 어댑터', () => {
   it('프롬프트는 인자로, result.response가 최종 답, 사용량', async () => {
     const { p, seen } = setup('cli-antigravity', [
-      { event: 'init', conversation_id: 'c', init: { cwd: '/x' } },
-      { event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'planner_response' } },
-      { event: 'result', result: { status: 'SUCCESS', response: 'OK', usage: { input_tokens: 10, output_tokens: 2, thinking_tokens: 3, cache_read_tokens: 5 }, finished_reason: 'stop' } }
+      // 실제 관찰한 성공 응답 형식 (agy 1.5.29)
+      { event: 'init', conversation_id: 'c', init: { model: 'claude-sonnet-5-5-low', cwd: '/x', permission_mode: 'request-review' } },
+      { event: 'step_update', step_update: { step_index: 0, state: 'DONE', step_type: 'user_input' } },
+      { event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'O' } },
+      { event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'K' } },
+      { event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: '\n' } },
+      { event: 'result', result: { status: 'SUCCESS', response: 'OK\n', usage: { input_tokens: 10, output_tokens: 2, thinking_tokens: 3, cache_read_tokens: 5 } } }
     ])
-    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    const deltas: string[] = []
+    const r = await p.run(req(dir), (e) => e.type === 'text' && deltas.push(e.delta), new AbortController().signal)
     expect(r.error).toBeUndefined()
+    expect(deltas.join('')).toBe('OK\n') // 스트리밍
     expect(r.text).toBe('OK')
     expect(r.usage).toEqual({ input: 15, output: 5 })
     const s = seen()

@@ -1,5 +1,5 @@
 // 실제 CLI 구독 로그인으로 E2E 검증 (API 키 불필요).
-// 실행: npm run real-cli  (= RELAY_REAL=1 + 스모크 모드). 단계 선택: RELAY_REAL_STEPS=a,b,c,d,d2,e (채팅 대상: RELAY_REAL_CHATS=claude-cli:opus,…)
+// 실행: npm run real-cli  (= RELAY_REAL=1 + 스모크 모드). 단계 선택: RELAY_REAL_STEPS=a,b,c,d,d2,e,g (채팅 대상: RELAY_REAL_CHATS=claude-cli:opus,…)
 // RELAY_REAL=1 이 아니면 debug IPC가 없어서 아무것도 호출하지 않고 {skipped:true}를 반환한다.
 // 결과에는 응답 원문·세션 내용을 넣지 않는다 (판정·길이·시간·에러 종류/요약만). 토큰처럼 보이는 값은 가린다.
 ;(async () => {
@@ -212,6 +212,45 @@
       }
     }
   }
+  // g) Antigravity(agy): 모델 목록, 모델군별 쿼터, 실제 쿼터 소진으로 인계(주입 없음), 리뷰어로 사용
+  if (env.steps.includes('g')) {
+    out.g = {}
+    const t0 = Date.now()
+    const test = await inv('providers:test', 'antigravity-cli')
+    out.g.test = { ok: test.ok, models: (test.models || []).length, sample: (test.models || []).slice(0, 4), error: test.error ? red(test.error) : undefined, seconds: Math.round((Date.now() - t0) / 100) / 10 }
+    const st = (await inv('providers:status')).find((p) => p.id === 'antigravity-cli')
+    out.g.login = { loggedIn: st.cliLoggedIn, detail: st.cliLogin }
+    out.g.chats = []
+    for (const ref of ['antigravity-cli:claude-sonnet-5-5-low', 'antigravity-cli:gemini-4-neon-low']) {
+      const chatId = 'real-' + ref
+      const c0 = Date.now()
+      const done = new Promise((resolve) => {
+        const off = window.api.on('chat:event', (ev) => {
+          if (ev.chatId === chatId && ev.type !== 'stream') {
+            off()
+            resolve(ev)
+          }
+        })
+      })
+      await inv('chat:send', chatId, ref, [{ role: 'user', content: 'Reply with exactly: OK' }])
+      const ev = await Promise.race([done, wait(240_000).then(() => ({ type: 'timeout' }))])
+      const res = ev.result || {}
+      const err = ev.type === 'error' ? ev.error : res.error
+      out.g.chats.push({ ref, ok: !err && /\bOK\b/i.test(res.text || ''), seconds: Math.round((Date.now() - c0) / 100) / 10, usage: res.usage, error: err ? `${err.kind}: ${red(err.message)}` : undefined })
+    }
+    await inv('settings:set', { ...settings0, skipSameProviderOnQuota: true })
+    const chain = ['antigravity-cli:gemini-4-neon-low', 'antigravity-cli:gemini-4-carbon-low', 'antigravity-cli:claude-sonnet-5-5-low']
+    const r2 = await runTask({ goal: '간단한 덧셈 (agy 실제 쿼터 인계)', config: { flow: 'relay', roles: { worker: { chain } } } }, '다음 질문에 숫자만 답해: 17+25는?')
+    const last = r2.r.items.filter((i) => i.kind === 'assistant' && !(i.meta || {}).ledgerRefresh).pop()
+    out.g.relayRealQuota = { seconds: r2.seconds, status: r2.r.task.status, timeline: shape(r2.r.items), answeredBy: last?.model, answerHas42: /42/.test(last?.content || '') }
+    await inv('settings:set', settings0)
+    const r3 = await runTask(
+      { goal: 'JS 함수 작성: sub(a, b)는 두 수의 차', config: { flow: 'crosscheck', maxRounds: 2, roles: { worker: { chain: ['claude-cli:opus'] }, reviewer: { chain: ['antigravity-cli:claude-sonnet-5-5-low'] } } } },
+      'JavaScript 함수 sub(a, b)는 두 수의 차를 반환하도록 코드 블록 하나로만 작성해. 설명은 한 줄 이내.'
+    )
+    out.g.crosscheck = { seconds: r3.seconds, status: r3.r.task.status, timeline: shape(r3.r.items), verdicts: r3.r.items.filter((i) => i.role === 'reviewer').map((i) => (i.meta || {}).verdict) }
+  }
+
   out.finishedAt = new Date().toISOString()
   return out
 })()

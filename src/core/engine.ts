@@ -57,6 +57,8 @@ export interface EngineDeps {
   /** 작업 폴더의 `git diff --stat` (git 저장소가 아니면 빈 문자열) */
   gitDiffStat(cwd: string): Promise<string>
   sleep?(ms: number, signal: AbortSignal): Promise<void>
+  /** 쿼터 그룹 (기본: providerId). agy처럼 모델군별 한도가 있는 프로바이더용 */
+  quotaGroupOf?(ref: string): string
   newId?(): string
   now?(): number
 }
@@ -126,20 +128,21 @@ export function validateTaskConfig(config: TaskConfig, workdir: string | undefin
 
 /**
  * 인계 대상 체인 위치 계산. 기본은 바로 다음 칸(같은 프로바이더의 다른 모델도 가능).
- * quota이고 skipSameProvider가 켜져 있으면, 쿼터가 계정 단위로 끝났다고 보고
- * 소진된 모델과 같은 프로바이더의 모델들을 건너뛴다.
+ * quota이고 skipSameProvider가 켜져 있으면, 소진된 모델과 같은 "쿼터 그룹"의 연속된 다음 모델들을 건너뛴다.
+ * 쿼터 그룹은 기본적으로 프로바이더(계정)이고, agy처럼 모델군별 한도가 따로인 프로바이더는 모델군 단위다.
  */
 export function nextChainIndex(
   chain: string[],
   idx: number,
   reason: HandoffReason,
-  skipSameProvider: boolean | undefined
+  skipSameProvider: boolean | undefined,
+  groupOf: (ref: string) => string = (ref) => parseModelRef(ref).providerId
 ): { next: number; skipped: string[] } {
   const skipped: string[] = []
   let next = idx + 1
   if (reason === 'quota' && skipSameProvider) {
-    const pid = parseModelRef(chain[idx]).providerId
-    while (next < chain.length && parseModelRef(chain[next]).providerId === pid) skipped.push(chain[next++])
+    const g = groupOf(chain[idx])
+    while (next < chain.length && groupOf(chain[next]) === g) skipped.push(chain[next++])
   }
   return { next, skipped }
 }
@@ -442,7 +445,7 @@ export class Engine {
     const chain = chainFor(task.config, role)
     const idx = task.active[role] ?? 0
     const from = chain[idx]
-    const { next, skipped } = nextChainIndex(chain, idx, reason, this.deps.getSettings().skipSameProviderOnQuota)
+    const { next, skipped } = nextChainIndex(chain, idx, reason, this.deps.getSettings().skipSameProviderOnQuota, this.deps.quotaGroupOf)
     const to = chain[next]
     const skipNote = skipped.length ? ` (같은 프로바이더라 건너뜀: ${skipped.join(', ')})` : ''
     if (!to) {

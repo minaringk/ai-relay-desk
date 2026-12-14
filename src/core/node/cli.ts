@@ -1,5 +1,5 @@
 // CLI 프로바이더: 구독 요금제로 쓰는 로컬 에이전트(claude -p / codex exec / gemini -p)를 자식 프로세스로 실행
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -41,6 +41,8 @@ interface CliSpec {
   /** promptInArgs면 prompt 인자로 프롬프트를 받는다 (stdin은 비움) */
   args(model: string | undefined, hasWorkdir: boolean, cwd: string, system?: string, prompt?: string): string[]
   promptInArgs?: boolean
+  /** 모델 목록을 주는 하위 명령 (없으면 설정의 모델 목록) */
+  modelsArgs?: string[]
   /** stdin으로 보낼 프롬프트 */
   prompt(req: RunRequest, systemInArgs: boolean): string
   systemInArgs: boolean
@@ -73,11 +75,20 @@ const SPECS: Record<CliType, CliSpec> = {
       ...(model ? ['--model', model] : [])
     ],
     prompt: withSystem,
+    // 모델 목록: `agy models` → "id<TAB>이름" 줄
+    modelsArgs: ['models'],
     line(o, st, emit) {
       const ev = o.event
       if (ev === 'step_update') {
-        const su = o.step_update as Record<string, any> | undefined
-        if (su?.step_type && su.step_type !== 'user_input' && su.state === 'RUNNING') emit({ type: 'status', message: `단계: ${su.step_type}` })
+        // 실제 관찰 형식: {step_update:{step_type:'agent_response', state:'ACTIVE'|'DONE', text_delta, usage?}}
+        const su = (o.step_update ?? {}) as Record<string, any>
+        if (typeof su.text_delta === 'string' && su.text_delta && su.step_type === 'agent_response') {
+          st.text += su.text_delta
+          st.streamed = true
+          emit({ type: 'text', delta: su.text_delta })
+        } else if (su.step_type && !['user_input', 'agent_response'].includes(su.step_type) && su.state === 'ACTIVE') {
+          emit({ type: 'status', message: `단계: ${su.step_type}` })
+        }
       } else if (ev === 'result') {
         const r = (o.result ?? {}) as Record<string, any>
         const u = (r.usage ?? {}) as Record<string, unknown>
@@ -87,14 +98,10 @@ const SPECS: Record<CliType, CliSpec> = {
         if (String(r.status).toUpperCase() === 'ERROR' || r.error) {
           st.error = normalizeError({ message: String(r.error || r.finished_reason || 'agy 오류') })
         } else if (typeof r.response === 'string' && r.response) {
-          // 최종 응답 (스트리밍 텍스트 이벤트는 형식이 확인되지 않아 결과만 사용)
-          if (!st.text) emit({ type: 'text', delta: r.response })
-          st.text = r.response
+          // 최종 응답이 기준 (스트리밍이 없었던 경우에도 표시)
+          if (!st.streamed) emit({ type: 'text', delta: r.response })
+          st.text = r.response.trim()
         }
-      } else if (typeof (o as any).text === 'string' && /delta|message|text/.test(String(ev))) {
-        st.text += (o as any).text
-        st.streamed = true
-        emit({ type: 'text', delta: (o as any).text })
       }
     }
   },
@@ -246,7 +253,18 @@ export class CliProvider implements Provider {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    return (this.opts.models?.length ? this.opts.models : ['default']).map((id) => ({ id }))
+    const fallback = (this.opts.models?.length ? this.opts.models : ['default']).map((id) => ({ id }))
+    const args = SPECS[this.opts.type].modelsArgs
+    if (!args) return fallback
+    try {
+      const out = await new Promise<string>((res, rej) =>
+        execFile(this.opts.bin, args, { timeout: 30_000, env: { ...process.env, ...this.opts.env } }, (e, o) => (e ? rej(e) : res(String(o))))
+      )
+      const models = parseModelLines(out)
+      return models.length ? [{ id: 'default' }, ...models] : fallback
+    } catch {
+      return fallback
+    }
   }
 
   run(req: RunRequest, onEvent: (e: StreamEvent) => void, signal: AbortSignal): Promise<RunResult> {
@@ -355,4 +373,13 @@ export function splitArgs(s: string | undefined): string[] {
   let m: RegExpExecArray | null
   while ((m = re.exec(s))) out.push(m[1] ?? m[2] ?? m[3])
   return out
+}
+
+/** `agy models` 출력: "id<TAB>표시 이름" 줄들 (안내 문구 줄은 무시) */
+export function parseModelLines(out: string): ModelInfo[] {
+  return out
+    .split('\n')
+    .map((l) => l.split('\t'))
+    .filter((p) => p.length >= 2 && /^[A-Za-z0-9._-]+$/.test(p[0].trim()))
+    .map((p) => ({ id: p[0].trim(), label: p[1].trim() }))
 }

@@ -19,7 +19,7 @@
 3. 처음 API 키를 저장할 때 Keychain 접근을 물어볼 수 있습니다. 허용해야 키를 암호화해서 저장할 수 있습니다.
 
 **API 키가 없어도 됩니다.**
-- 처음 실행할 때 저장된 키가 없으면, 이 Mac에 **로그인된 CLI(구독)**를 찾아 기본 폴백 체인으로 설정하고 안내 배너를 띄웁니다. 예: `claude-cli → codex-cli`.
+- 처음 실행할 때 저장된 키가 없으면, 이 Mac에 **로그인된 CLI(구독)**를 찾아 기본 폴백 체인으로 설정하고 안내 배너를 띄웁니다. 예: `claude-cli → codex-cli → antigravity-cli(agy)`.
   - 로그인 확인: claude는 `claude auth status`, codex는 `codex login status`로 합니다. 인증 파일 내용은 읽지 않습니다.
 - 설정 → 프로바이더의 CLI 카드에서 로그인 상태를 볼 수 있습니다. "연결 테스트"는 짧은 실제 호출로 확인합니다.
 
@@ -54,7 +54,7 @@ RELAY_SMOKE=1 RELAY_SMOKE_DIR=/tmp/relay-smoke RELAY_SMOKE_JS=scripts/smoke/m2.j
 | `scripts/smoke/m3.js` | Cross-check(FAIL → 수정 → PASS), Panel(병렬 → Judge) |
 | `scripts/smoke/m4.js` | CLI 감지, Tester loop(승인 대화상자 → 검증 명령). **실제 claude CLI를 호출**하므로 구독 사용량이 조금 듭니다 |
 | `scripts/smoke/m45.js` | 탐색기: 이 Mac의 실제 세션을 읽기 전용으로 인덱싱, 검색, 뷰어, git 상태, Mock 모델로 이어받기 |
-| `scripts/smoke/real_cli.js` | **실제 CLI 구독 로그인 E2E**: 단일 채팅, Relay(주입한 quota로 인계·같은 프로바이더 건너뛰기), Cross-check, Tester loop, 탐색기 이어받기. `npm run real-cli`로 실행하며 `RELAY_REAL=1`일 때만 실제로 호출합니다. 결과 기록은 [docs/real-cli-check.md](docs/real-cli-check.md) |
+| `scripts/smoke/real_cli.js` | **실제 CLI 구독 로그인 E2E**: 단일 채팅, Relay(주입한 quota로 인계·같은 프로바이더 건너뛰기), Cross-check, Tester loop, 탐색기 이어받기, agy(실제 쿼터 소진으로 인계). `npm run real-cli`로 실행하며 `RELAY_REAL=1`일 때만 실제로 호출합니다. 결과 기록은 [docs/real-cli-check.md](docs/real-cli-check.md) |
 | `scripts/smoke/m5.js` | 작업 토큰 예산에 도달하면 중지, 사용량 화면 |
 
 실데이터 인덱싱 점검(선택): `REAL=1 REAL_DB=/tmp/explorer.sqlite npx vitest run src/core/explorer/real.local.test.ts --silent=false` — 이 Mac의 세션 폴더를 읽어 개수·시간만 출력합니다.
@@ -174,10 +174,12 @@ src/
 
 20. **탐색기 소스 경로는 기본 위치(`~/.claude`, `~/.codex`, `~/.gemini`)만 지원합니다.** 경로 바꾸기는 남은 일입니다. git 루트만 설정에서 바꿀 수 있습니다.
 
-21. **Antigravity CLI(`agy`) 프로바이더를 추가했습니다** (스펙에 없음).
-    - 이유: 이 Mac에서 Gemini CLI의 Google 계정 로그인(Code Assist for individuals)이 Google 쪽에서 지원 종료됐습니다. 그래서 구독으로 Google 모델을 쓰는 경로로 추가했습니다. 자세한 내용은 [docs/real-cli-check.md](docs/real-cli-check.md)에 있습니다.
-    - 호출 형식: `agy -p "<프롬프트>" --output-format stream-json --mode accept-edits|plan`.
-    - 아직 확인 못 한 것: 실제로 쿼터 에러 응답만 관찰했기 때문에, 성공 응답은 `result.response`를 최종 답으로 쓰도록 구현했습니다.
+21. **Google 모델은 Antigravity CLI(`agy`)로 씁니다** (스펙에 없음).
+    - 이유: Gemini CLI의 Google 계정(개인) 로그인이 Google 쪽에서 지원 종료됐습니다. 그래서 gemini-cli는 기본으로 끄고 agy를 Google 경로로 넣었습니다. 자세한 내용은 [docs/real-cli-check.md](docs/real-cli-check.md)에 있습니다.
+    - 호출 형식: `agy -p "<프롬프트>" --output-format stream-json --mode accept-edits|plan [--model …]`.
+    - 모델 목록은 `agy models`에서, 로그인·남은 한도는 `agy usage --json`에서 가져옵니다(쿼터를 쓰지 않는 조회).
+    - agy의 쿼터는 모델군별(Gemini / Claude·GPT)이라서, "quota 시 같은 프로바이더 건너뛰기"는 agy에서는 같은 모델군만 건너뜁니다(`src/core/quota.ts`의 쿼터 그룹).
+    - 연결 테스트는 기본(Gemini) 모델 한도가 소진됐으면 Claude·GPT 모델로 다시 확인합니다.
 
 22. **Gemini CLI는 작업 폴더가 없을 때만 `--skip-trust`를 붙입니다.** 이때 쓰는 폴더는 앱이 만든 빈 임시 폴더라 신뢰해도 안전합니다. 사용자가 지정한 작업 폴더의 신뢰 검사는 우회하지 않습니다.
 
@@ -193,6 +195,6 @@ src/
 - **CLI 실제 검증** (2026-12-14, [docs/real-cli-check.md](docs/real-cli-check.md))
   - claude-cli와 codex-cli는 실제 호출로 전 흐름을 확인했습니다.
   - gemini-cli는 Google 쪽 지원 종료(계정 문제)로 실행되지 않습니다. 사용자 조치가 필요합니다.
-  - agy는 쿼터 소진 상태라 성공 응답 형식을 아직 확인하지 못했습니다. 쿼터가 돌아오면 다시 확인하세요.
+  - agy는 agy-Claude 모델로 성공 형식과, 실제 쿼터 소진으로 인한 인계까지 확인했습니다. agy-Gemini 모델의 성공 응답은 Gemini 쿼터가 초기화된 뒤(12/15 09:37 KST) 다시 확인해야 합니다.
 - 자유 그래프 흐름 편집기 (v2)
 - 긴 대화에서 타임라인 가상 스크롤

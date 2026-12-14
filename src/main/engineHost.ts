@@ -35,7 +35,8 @@ export class EngineHost {
       },
       approveCommand: (r) => this.askApproval(r),
       runCommand: (cmd, cwd, signal) => runInWorkdir(cmd, cwd, cwd, signal),
-      gitDiffStat: (cwd) => gitDiffStat(cwd)
+      gitDiffStat: (cwd) => gitDiffStat(cwd),
+      quotaGroupOf: (ref) => s.quotaGroupOf(ref)
     })
   }
 

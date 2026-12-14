@@ -8,7 +8,7 @@
 | claude | `/Users/Gloria/.local/bin/claude` · 2.1.316 | 로그인됨 · `claude.ai · max` (`claude auth status`) |
 | codex | `/opt/homebrew/bin/codex` · 0.172.0 | 로그인됨 · `ChatGPT` (`codex login status`) |
 | gemini | `/opt/homebrew/bin/gemini` · 0.72.1 | 인증 파일 있음 (`oauth-personal`). 실제로는 사용 불가 (아래 참고) |
-| agy (Antigravity) | `/Users/Gloria/.local/bin/agy` · 1.5.29 | 로그인됨. 쿼터 소진 상태 (아래 참고) |
+| agy (Antigravity) | `/Users/Gloria/.local/bin/agy` · 1.5.29 | 로그인됨 · `agy usage --json` 기준 **Gemini 0%** (12/15 09:37 KST 초기화) · **Claude and GPT 99%** |
 
 - 재실행: `npm run real-cli`. 단계만 고르려면 `RELAY_REAL_STEPS=b,c npm run real-cli`.
   - 이 명령은 `RELAY_REAL=1` + 스모크 모드로 앱을 띄우고 `scripts/smoke/real_cli.js`를 실행합니다.
@@ -32,7 +32,12 @@
 | d | Tester loop (`node test.js`, sum.js 버그), Worker `claude-cli:sonnet` | ✅ 승인 1회 → exit 0. sum.js 수정됨, test.js는 그대로 | 23.1s |
 | d2 | Tester loop 실패 로그 피드백 경로 (첫 턴은 고치지 말라고 지시) | ✅ exit 1 → 실패 로그로 수정 → exit 0 (2회차 통과) | 25.1s |
 | e | 탐색기 "이 세션 이어받기": 실제 Claude 세션(메시지 11개) → `codex-cli` | ✅ 가져오기 → codex가 요약해 Ledger 생성(완료 8항목) → 이어서 응답. 지정한 임시 작업 폴더는 빈 채로 남음 | 43.3s |
-| — | 첫 실행 기본 체인 자동 제안 (새 데이터 폴더) | ✅ `claude-cli:default → codex-cli:default` 설정 + 안내 배너 | — |
+| g | agy 연결 테스트 (`agy models` 21개 → 설정 반영). 기본(Gemini) 모델 한도가 소진돼 Claude 모델로 다시 확인 | ✅ "OK · Gemini 모델 한도 소진, claude-opus-5-5-low로 확인" | ~16s |
+| g | 단일 채팅 `antigravity-cli:claude-sonnet-5-5-low` | ✅ "OK" (스트리밍 `text_delta` 확인) | 5.5s |
+| g | 단일 채팅 `antigravity-cli:gemini-4-neon-low` | ✅ 기대대로 `quota` (실제 429) | 4.8s |
+| g | Relay `agy:gemini-neon → agy:gemini-carbon → agy:claude-sonnet`, **장애 주입 없이 실제 쿼터 소진**, 건너뛰기 켬 | ✅ Gemini 쿼터 그룹(carbon)만 건너뛰고 agy-Claude가 요약 후 이어받아 42 | 23.1s |
+| g | Cross-check `claude-cli:opus` 작성 → `antigravity-cli:claude-sonnet-5-5-low` 리뷰 | ✅ 1회차 PASS | 16.1s |
+| — | 첫 실행 기본 체인 자동 제안 (새 데이터 폴더) | ✅ `claude-cli:default → codex-cli:default → antigravity-cli:default` 설정 + 안내 배너 | — |
 
 ### b) Relay 타임라인
 
@@ -66,7 +71,16 @@ quota는 실제로 쿼터를 쓰지 않도록 **장애 주입 훅**(`src/core/pr
   - Vertex AI(GCP 프로젝트)로 인증하기.
   - 아래의 Antigravity CLI(`agy`) 프로바이더를 쓰기 (쿼터가 돌아온 뒤).
 
-### 2. Antigravity CLI(agy) — 실제 쿼터 소진 (기다리거나 플랜 업그레이드)
+### 2. Antigravity CLI(agy) — Google 경로로 사용 (Gemini 모델은 쿼터 초기화 대기)
+
+> 갱신 (같은 날 11:4x): agy를 Google 쪽 기본 경로로 바꿨습니다. agy의 쿼터는 계정 단위가 아니라 **모델군별**(Gemini 모델 / Claude·GPT 모델)입니다. 그래서 Gemini 모델은 소진됐지만 agy 안의 Claude 모델로 성공 응답 형식까지 실제로 확인했습니다(위 g 단계).
+> - 성공 형식: `{event:'step_update', step_update:{step_type:'agent_response', text_delta}}`로 스트리밍되고, `{event:'result', result:{status:'SUCCESS', response, usage}}`로 끝납니다.
+> - "quota 시 같은 프로바이더 건너뛰기"는 agy에서는 **같은 모델군만** 건너뜁니다(쿼터 그룹). 그래서 agy-Gemini가 소진돼도 agy-Claude는 후보로 남습니다.
+> - gemini-cli는 기본으로 끄고 "agy 권장"으로 표시했습니다. 첫 실행 제안 체인에 agy가 들어갑니다(로그인 확인은 `agy usage --json`, 쿼터를 쓰지 않는 조회).
+> - Gemini 모델 쿼터가 초기화되면(12/15 09:37 KST) `RELAY_REAL_STEPS=a RELAY_REAL_CHATS=antigravity-cli:gemini-4-neon-low npm run real-cli`로 Gemini 모델 성공 경로를 확인하세요.
+
+아래는 처음 관찰한 내용입니다.
+
 - 원문: `RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 22h10m2s.`
 - 로그인은 정상입니다. 개인 쿼터를 다 써서 약 22시간 뒤 초기화됩니다.
 - Gemini CLI 대신 Google 모델을 구독으로 쓰는 경로로 쓰려고 **Antigravity CLI 프로바이더를 새로 추가**했습니다(`agy -p … --output-format stream-json`). 이 실제 429 응답이 `quota`로 정규화되는 것을 확인했습니다. 따라서 체인에 넣으면 다음 모델로 자동 인계됩니다.

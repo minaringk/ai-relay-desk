@@ -1,7 +1,7 @@
-import { AlertTriangle, ExternalLink, GitBranch, Square } from 'lucide-react'
+import { AlertTriangle, GitBranch, Square } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { RoleName } from '@core/types'
-import { errMsg, explorer, tasks, type ProviderStatus, type TaskWithRun } from '../api'
+import { tasks, type ProviderStatus, type TaskWithRun } from '../api'
 import { modelColor, modelLabel } from '../util'
 
 const FLOW_NAME: Record<string, string> = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester', panel: 'Panel' }
@@ -18,13 +18,7 @@ type Counts = Record<string, { files: number; add: number; del: number } | null>
 /** 여러 작업 현황: 상태별 묶음, 지금 일하는 모델, 워크트리·변경 파일 수 */
 export function BoardView({ list, providers, openTask }: { list: TaskWithRun[]; providers: ProviderStatus[]; openTask: (id: string) => void }) {
   const [counts, setCounts] = useState<Counts>({})
-  const [orca, setOrca] = useState(false)
-  const [msg, setMsg] = useState('')
   const busy = useRef(false)
-
-  useEffect(() => {
-    void explorer.orcaInstalled().then(setOrca).catch(() => undefined)
-  }, [])
 
   // 변경 파일 수: 작업 폴더가 있는 최근 작업 30개만 (git 호출이 많아지지 않게)
   const key = list.map((t) => `${t.id}:${t.updatedAt}`).join(',')
@@ -80,7 +74,6 @@ export function BoardView({ list, providers, openTask }: { list: TaskWithRun[]; 
         </div>
       </div>
       <p className="muted small">작업은 서로 독립적으로 동시에 실행됩니다. 같은 저장소에서 여러 작업을 돌릴 때는 새 작업에서 <b>작업 전용 git 워크트리</b>를 켜 두면 서로 덮어쓰지 않습니다.</p>
-      {msg && <div className="errors small">{msg}</div>}
       {list.length === 0 && <div className="muted">아직 작업이 없습니다.</div>}
       {GROUPS.map((g) => {
         const items = list.filter(g.match)
@@ -140,22 +133,6 @@ export function BoardView({ list, providers, openTask }: { list: TaskWithRun[]; 
                       {STATUS_LABEL[t.running ? 'running' : t.status]} · {new Date(t.updatedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                     </div>
                     <div className="acts" onClick={(e) => e.stopPropagation()}>
-                      {orca && t.workdir && !t.worktree?.removedAt && (
-                        <button
-                          className="icon-btn"
-                          title="Orca에서 열기"
-                          onClick={async () => {
-                            setMsg('')
-                            try {
-                              await tasks.openFolder(t.id, 'orca')
-                            } catch (e) {
-                              setMsg(errMsg(e))
-                            }
-                          }}
-                        >
-                          <ExternalLink className="ico" />
-                        </button>
-                      )}
                       {t.running && (
                         <button className="icon-btn" title="중지" onClick={() => tasks.stop(t.id)}>
                           <Square className="ico" />

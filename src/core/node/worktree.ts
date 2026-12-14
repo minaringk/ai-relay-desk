@@ -135,11 +135,3 @@ export async function diffStatSince(dir: string, base = 'HEAD'): Promise<string>
     .filter(Boolean)
     .join('\n')
 }
-
-/** 링크된 워크트리라도 원본(메인) 저장소 폴더를 돌려준다 */
-export async function mainRepoOf(dir: string): Promise<string | undefined> {
-  const r = await git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-  if (!r.ok) return undefined
-  const common = r.out.trim()
-  return common.endsWith('/.git') ? common.slice(0, -5) : undefined
-}

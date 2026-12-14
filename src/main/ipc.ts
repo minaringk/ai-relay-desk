@@ -1,6 +1,5 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { ORCA_BIN } from '../core/explorer/sources/orca'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createTaskWorktree, fileDiff, listChanges, removeTaskWorktree, repoInfo } from '../core/node/worktree'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -246,9 +245,8 @@ export function registerExplorerIpc(s: Services, ex: ExplorerHost): void {
   ipcMain.handle('explorer:search', (_e, input: { text: string; sources?: ExplorerSource[]; project?: string; limit?: number }) => ex.search(input ?? { text: '' }))
   ipcMain.handle('explorer:gitStatus', (_e, id: string) => ex.gitStatus(id))
   ipcMain.handle('explorer:openOriginal', (_e, id: string) => ex.openOriginal(id))
-  ipcMain.handle('explorer:openFolder', (_e, id: string, how: 'finder' | 'editor' | 'terminal' | 'orca') => ex.openFolder(id, how))
-  ipcMain.handle('tasks:openFolder', (_e, id: string, how: 'finder' | 'editor' | 'terminal' | 'orca') => ex.openTaskFolder(String(id), how))
-  ipcMain.handle('explorer:orcaInstalled', () => existsSync(ORCA_BIN))
+  ipcMain.handle('explorer:openFolder', (_e, id: string, how: 'finder' | 'editor' | 'terminal') => ex.openFolder(id, how))
+  ipcMain.handle('tasks:openFolder', (_e, id: string, how: 'finder' | 'editor' | 'terminal') => ex.openTaskFolder(String(id), how))
   ipcMain.handle('explorer:takeover', (_e, input: TakeoverInput) => ex.takeover(input))
   ipcMain.handle('explorer:clearCache', () => ex.clearCache().then(() => ex.status()))
   s.settingsListeners.push(() => ex.startWatch())

@@ -15,7 +15,6 @@ import { defaultGeminiRoot, geminiSource } from '../core/explorer/sources/gemini
 import { collectGit, parseGitStatus, type GitStatusSummary } from '../core/explorer/sources/git'
 import { collectOrca, ORCA_BIN, parseOrcaRead } from '../core/explorer/sources/orca'
 import { resumeCommand, terminalScript } from '../core/explorer/open'
-import { mainRepoOf } from '../core/node/worktree'
 import { buildImportTranscript, canTakeOver } from '../core/explorer/takeover'
 import {
   EXPLORER_SOURCES,
@@ -325,11 +324,10 @@ export class ExplorerHost {
     return `${this.settings().terminalApp}에서 실행했습니다.`
   }
 
-  async openFolder(id: string, how: 'finder' | 'editor' | 'terminal' | 'orca'): Promise<string | void> {
+  async openFolder(id: string, how: 'finder' | 'editor' | 'terminal'): Promise<void> {
     const item = this.mustItem(id)
     const p = item.worktree ?? item.project
     if (!isDir(p)) throw new Error('폴더가 없습니다.')
-    if (how === 'orca') return this.openInOrca(p!)
     if (how === 'finder') {
       const err = await shell.openPath(p)
       if (err) throw new Error(err)
@@ -337,45 +335,17 @@ export class ExplorerHost {
     else await this.openTerminal(p, '')
   }
 
-  /** 작업 폴더(워크트리) 열기: Finder / 에디터 / 터미널 / Orca */
-  async openTaskFolder(taskId: string, how: 'finder' | 'editor' | 'terminal' | 'orca'): Promise<string> {
+  /** 작업 폴더(워크트리) 열기: Finder / 에디터 / 터미널 */
+  async openTaskFolder(taskId: string, how: 'finder' | 'editor' | 'terminal'): Promise<string> {
     const t = this.engine.store.getTask(taskId)
     const p = t?.worktree && !t.worktree.removedAt ? t.workdir ?? t.worktree.path : t?.workdir
     if (!p || !isDir(p)) throw new Error('작업 폴더가 없습니다.')
-    if (how === 'orca') return this.openInOrca(p)
     if (how === 'finder') {
       const err = await shell.openPath(p)
       if (err) throw new Error(err)
     } else if (how === 'editor') await execText('open', ['-a', this.settings().editorApp, p])
     else await this.openTerminal(p, '')
     return ''
-  }
-
-  /**
-   * Orca에서 열기: 저장소를 Orca에 등록(이미 있으면 무시)하고 그 폴더(워크트리)에 터미널을 연다.
-   * git이 아닌 폴더는 폴더 프로젝트로 등록한다. Orca가 꺼져 있으면 켜고 한 번 더 시도한다.
-   */
-  async openInOrca(path: string): Promise<string> {
-    if (!existsSync(ORCA_BIN)) throw new Error('Orca가 설치되어 있지 않습니다 (/Applications/Orca.app).')
-    const main = await mainRepoOf(path)
-    const add = () => execText(ORCA_BIN, ['repo', 'add', '--path', main ?? path, ...(main ? [] : ['--kind', 'folder']), '--json'], undefined, 30_000).catch(() => '')
-    const open = () => execText(ORCA_BIN, ['terminal', 'create', '--worktree', `path:${path}`, '--title', 'Relay Desk', '--focus', '--json'], undefined, 30_000)
-    try {
-      await add()
-      await open()
-    } catch {
-      await execText(ORCA_BIN, ['open'], undefined, 60_000).catch(() => '')
-      await add()
-      try {
-        await open()
-      } catch (e) {
-        // 터미널을 못 열어도 워크트리는 보여 준다
-        await execText(ORCA_BIN, ['worktree', 'activate', '--worktree', `path:${path}`, '--json']).catch(() => '')
-        await execText('open', ['-a', 'Orca'])
-        return `Orca를 열었습니다. 터미널은 열지 못했습니다: ${String((e as Error).message).slice(0, 200)}`
-      }
-    }
-    return 'Orca에서 열었습니다.'
   }
 
   async openTerminal(cwd: string, command: string): Promise<void> {

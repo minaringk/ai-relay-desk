@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { EngineHost } from './engineHost'
 import { ExplorerHost } from './explorerHost'
 import { Projects } from './projects'
-import { registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
+import { Automations } from './automations'
+import { registerAutomationIpc, registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -106,6 +107,10 @@ app.whenReady().then(async () => {
   services.projects = projects
   registerProjectIpc(projects)
   if (!process.env['RELAY_SMOKE']) projects.startAuto()
+  const automations = new Automations(services, engineHost)
+  registerAutomationIpc(automations)
+  if (!process.env['RELAY_SMOKE']) automations.start()
+  app.on('will-quit', () => automations.stop())
   const explorer = new ExplorerHost(services, engineHost)
   const terms = new PtyHost()
   explorer.pty = terms

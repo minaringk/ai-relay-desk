@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, tasks, term, type EngineEvent, type ProviderStatus, type TaskWithRun, type TermEvent } from './api'
-import { BarChart3, FolderGit2, FolderSearch, LayoutList, MessageSquare, Plus, Settings2, SquareTerminal } from 'lucide-react'
+import { api, tasks, term, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type TermEvent } from './api'
+import { AlarmClock, BarChart3, FolderGit2, FolderSearch, LayoutList, MessageSquare, Plus, Settings2, SquareTerminal } from 'lucide-react'
 import { ApprovalModal } from './components/ApprovalModal'
 import { QuotaPanel } from './components/QuotaPanel'
 import { Resizer, useStoredSize } from './components/Resizer'
 import { applyAccent } from './theme'
 import { BoardView } from './views/BoardView'
 import { ProjectsView } from './views/ProjectsView'
+import { AutomationsView } from './views/AutomationsView'
 import { TerminalView } from './views/TerminalView'
 import { ChatView } from './views/ChatView'
 import { ExplorerView } from './views/ExplorerView'
@@ -15,7 +16,7 @@ import { SettingsView } from './views/SettingsView'
 import { TaskView } from './views/TaskView'
 import { UsageView } from './views/UsageView'
 
-type View = { name: 'new'; workdir?: string } | { name: 'projects' } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' } | { name: 'explorer' } | { name: 'board' } | { name: 'terminal'; id?: string }
+type View = { name: 'new'; workdir?: string } | { name: 'projects' } | { name: 'automations'; draft?: AutomationInput } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' } | { name: 'explorer' } | { name: 'board' } | { name: 'terminal'; id?: string }
 
 const FLOW_NAME: Record<string, string> = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester', panel: 'Panel' }
 
@@ -128,6 +129,9 @@ export function App() {
             <LayoutList className="ico" /> 현황
             {taskList.some((t) => t.running) && <span className="nav-badge mono">{taskList.filter((t) => t.running).length}</span>}
           </button>
+          <button className={view.name === 'automations' ? 'active' : ''} onClick={() => nav({ name: 'automations' })}>
+            <AlarmClock className="ico" /> 자동 실행
+          </button>
           <button className={view.name === 'projects' ? 'active' : ''} onClick={() => nav({ name: 'projects' })}>
             <FolderGit2 className="ico" /> 프로젝트
           </button>
@@ -154,12 +158,14 @@ export function App() {
         <div className="drag-region" />
         {view.name === 'new' && <NewTaskView key={view.workdir ?? ''} initialWorkdir={view.workdir} providers={providers} defaultChain={defaultChain} onCreated={(id) => nav({ name: 'task', id })} />}
         {view.name === 'projects' && <ProjectsView onNewTask={(workdir) => nav({ name: 'new', workdir })} />}
+        {view.name === 'automations' && <AutomationsView key={view.draft ? 'draft' : 'list'} providers={providers} defaultChain={defaultChain} draftFrom={view.draft} openTask={(id) => nav({ name: 'task', id })} />}
         {view.name === 'task' && (
           <TaskView
             key={view.id}
             taskId={view.id}
             providers={providers}
             openTask={(id) => nav({ name: 'task', id })}
+            makeAutomation={(draft) => nav({ name: 'automations', draft })}
             onDeleted={() => {
               void refreshTasks()
               nav({ name: 'new' })

@@ -21,6 +21,8 @@ import { parseModelRef } from '../core/types'
 import type { Services } from './services'
 import type { PtyHost } from './ptyHost'
 import type { Projects } from './projects'
+import type { Automations } from './automations'
+import { createTaskFrom, type NewTaskInput } from './taskFactory'
 import { accountEnv, type CliType } from '../core/node/cli'
 import { shellQuote } from '../core/explorer/open'
 
@@ -160,18 +162,7 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     return { task: { ...task, running: engine.isRunning(id) }, items: store.listItems(id), usage, cost, queue: engine.getQueue(id) }
   })
   ipcMain.handle('tasks:validate', (_e, config: TaskConfig, workdir?: string) => validateTaskConfig(config, workdir))
-  ipcMain.handle('tasks:create', async (_e, input: { title?: string; goal: string; workdir?: string; config: TaskConfig; isolate?: boolean }) => {
-    const v = validateTaskConfig(input.config, input.workdir)
-    if (v.errors.length) throw new Error(v.errors.join('\n'))
-    const { isolate, ...rest } = input
-    // 작업 전용 git 워크트리: 원본 폴더는 그대로 두고 새 브랜치에서 일한다
-    if (isolate && input.workdir) {
-      const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root: join(s.dataDir, 'worktrees'), id: crypto.randomUUID(), title: input.title || input.goal, baseRef: await s.projects?.baseRefFor(input.workdir) })
-      return engine.createTask({ ...rest, workdir, worktree: info })
-    }
-    if (input.workdir) void s.projects?.touch(input.workdir)
-    return engine.createTask(rest)
-  })
+  ipcMain.handle('tasks:create', (_e, input: NewTaskInput) => createTaskFrom(s, host, input))
   ipcMain.handle('tasks:repoInfo', (_e, dir: string) => repoInfo(String(dir ?? '')))
   /** 변경 사항: 워크트리면 만든 시점 대비, 아니면 작업 폴더 저장소의 HEAD 대비 */
   const diffTarget = async (id: string) => {
@@ -463,4 +454,14 @@ export function registerProjectIpc(p: Projects): void {
   ipcMain.handle('cleanup:setRule', (_e, patch: { olderThanDays?: number; auto?: boolean }) => p.setRule(patch ?? {}))
   ipcMain.handle('cleanup:preview', () => p.preview())
   ipcMain.handle('cleanup:run', () => p.run())
+}
+
+// ---------- 예약 실행 ----------
+export function registerAutomationIpc(a: Automations): void {
+  ipcMain.handle('automations:get', () => a.snapshot())
+  ipcMain.handle('automations:save', (_e, input: Parameters<Automations['save']>[0]) => a.save(input))
+  ipcMain.handle('automations:remove', (_e, id: string) => a.remove(String(id)))
+  ipcMain.handle('automations:setEnabled', (_e, id: string, enabled: boolean) => a.setEnabled(String(id), !!enabled))
+  ipcMain.handle('automations:runNow', (_e, id: string) => a.runNow(String(id), 'manual'))
+  ipcMain.handle('automations:cancel', (_e, runId: string) => a.cancel(String(runId)))
 }

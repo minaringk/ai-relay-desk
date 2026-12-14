@@ -39,7 +39,7 @@ const bridge = (window as unknown as { api: Bridge }).api
 const call = <T,>(channel: string, ...args: unknown[]) => bridge.invoke(channel, ...args) as Promise<T>
 
 export const api = {
-  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event' | 'term:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
+  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event' | 'term:event' | 'automations:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
   settings: {
     get: () => call<Settings>('settings:get'),
     set: (s: Settings) => call<Settings>('settings:set', s)
@@ -268,4 +268,17 @@ export const cleanup = {
   setRule: (patch: { olderThanDays?: number; auto?: boolean }) => call<CleanupRule>('cleanup:setRule', patch),
   preview: () => call<CleanupCandidate[]>('cleanup:preview'),
   run: () => call<{ removed: number; skipped: number; errors: string[] }>('cleanup:run')
+}
+
+// ---------- 예약 실행 ----------
+import type { Automation, AutomationRun } from '@core/types'
+export type { Automation, AutomationRun }
+export type AutomationInput = Omit<Automation, 'id' | 'createdAt' | 'nextRun' | 'lastRun'> & { id?: string }
+export const automations = {
+  get: () => call<{ automations: Automation[]; runs: AutomationRun[] }>('automations:get'),
+  save: (input: AutomationInput) => call<Automation>('automations:save', input),
+  remove: (id: string) => call<void>('automations:remove', id),
+  setEnabled: (id: string, enabled: boolean) => call<void>('automations:setEnabled', id, enabled),
+  runNow: (id: string) => call<AutomationRun>('automations:runNow', id),
+  cancel: (runId: string) => call<void>('automations:cancel', runId)
 }

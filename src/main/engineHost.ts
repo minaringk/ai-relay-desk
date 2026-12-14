@@ -4,19 +4,34 @@ import { join } from 'node:path'
 import { Engine, type EngineEvent } from '../core/engine'
 import { SqliteStore } from '../core/node/sqliteStore'
 import { gitDiffStat, runInWorkdir } from '../core/node/shell'
+import type { PermissionAnswer, PermissionQuestion } from '../core/node/permissionBroker'
 import type { Services } from './services'
 
 export interface ApprovalRequest {
   id: string
-  taskId: string
+  /** command: Tester loop 검증 명령, tool: CLI 작업자의 도구 사용 권한 질문 */
+  kind: 'command' | 'tool'
+  taskId?: string
   command: string
   cwd: string
+  /** kind=tool: 묻는 에이전트와 도구 */
+  agent?: string
+  tool?: string
+  detail?: string
+}
+
+/** 도구 입력을 사람이 읽을 한 줄 + 자세히로 */
+function describeTool(tool: string, input: Record<string, unknown>): { command: string; detail?: string } {
+  const str = (k: string) => (typeof input[k] === 'string' ? (input[k] as string) : undefined)
+  if (tool === 'Bash') return { command: str('command') ?? '', detail: str('description') }
+  const main = str('file_path') ?? str('path') ?? str('url') ?? str('pattern') ?? str('query') ?? str('command')
+  return { command: main ?? JSON.stringify(input).slice(0, 400), detail: main ? JSON.stringify(input, null, 2).slice(0, 1500) : undefined }
 }
 
 export class EngineHost {
   readonly store: SqliteStore
   readonly engine: Engine
-  private approvals = new Map<string, (ok: boolean) => void>()
+  private approvals = new Map<string, (a: PermissionAnswer) => void>()
   /** 작업이 생기거나 바뀔 때 (탐색기 "앱" 소스 갱신용) */
   onTaskChange?: () => void
 
@@ -38,6 +53,7 @@ export class EngineHost {
       gitDiffStat: (cwd) => gitDiffStat(cwd),
       quotaGroupOf: (ref) => s.quotaGroupOf(ref)
     })
+    s.permissionAsk = (q, signal) => this.askTool(q, signal)
   }
 
   private broadcast(channel: string, payload: unknown): void {
@@ -45,15 +61,35 @@ export class EngineHost {
   }
 
   private askApproval(r: { taskId: string; command: string; cwd: string }): Promise<boolean> {
+    return this.ask({ kind: 'command', ...r }).then((a) => a !== 'deny')
+  }
+
+  /** CLI 작업자(claude)의 권한 질문. 실행이 끝나거나 중지되면(signal) 창을 닫고 거부 */
+  askTool(q: PermissionQuestion, signal: AbortSignal): Promise<PermissionAnswer> {
+    return this.ask({ kind: 'tool', agent: q.agent, tool: q.tool, cwd: q.cwd, ...describeTool(q.tool, q.input) }, signal)
+  }
+
+  private ask(r: Omit<ApprovalRequest, 'id'>, signal?: AbortSignal): Promise<PermissionAnswer> {
     const id = crypto.randomUUID()
     return new Promise((resolve) => {
       this.approvals.set(id, resolve)
+      signal?.addEventListener(
+        'abort',
+        () => {
+          if (!this.approvals.has(id)) return
+          this.approvals.delete(id)
+          this.broadcast('approval:cancel', id)
+          resolve('deny')
+        },
+        { once: true }
+      )
       this.broadcast('approval:request', { id, ...r } satisfies ApprovalRequest)
     })
   }
 
-  respondApproval(id: string, ok: boolean): void {
-    this.approvals.get(id)?.(ok)
+  respondApproval(id: string, answer: PermissionAnswer | boolean): void {
+    const a: PermissionAnswer = answer === true ? 'allow' : answer === false ? 'deny' : answer
+    this.approvals.get(id)?.(['allow', 'always', 'deny'].includes(a) ? a : 'deny')
     this.approvals.delete(id)
   }
 }

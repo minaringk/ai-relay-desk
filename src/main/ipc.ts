@@ -175,7 +175,7 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const t = store.updateTask(id, { title })
     broadcast('engine:event', { type: 'task', task: t })
   })
-  ipcMain.handle('approval:respond', (_e, id: string, ok: boolean) => host.respondApproval(id, ok))
+  ipcMain.handle('approval:respond', (_e, id: string, answer: boolean | 'allow' | 'always' | 'deny') => host.respondApproval(String(id), answer))
 
   ipcMain.handle('usage:summary', (_e, filter: { since?: number; taskId?: string } = {}) => {
     const prices = s.prices.get()

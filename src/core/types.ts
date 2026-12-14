@@ -79,7 +79,8 @@ export interface ProviderConfig {
   cliArgs?: string
   /**
    * CLI 전용: 작업 폴더가 있을 때 셸 명령 실행 권한.
-   *  - off(기본): 파일 편집만. claude·gemini는 명령이 거부되고, codex는 작업 폴더 샌드박스 안에서만 실행
+   *  - ask(claude 기본): 허용 목록은 바로 실행, 나머지는 앱 화면에서 사용자에게 묻는다
+   *  - off: 파일 편집만. claude·gemini는 명령이 거부되고, codex는 작업 폴더 샌드박스 안에서만 실행
    *  - allowlist: commandAllow에 적은 명령만 승인 없이 실행 (claude만)
    *  - all: 모든 명령을 승인 없이 실행 (샌드박스·확인 없음, 위험)
    */
@@ -94,7 +95,7 @@ export interface ProviderConfig {
   mockFailAt?: { call: number; kind: ErrorKind }[]
 }
 
-export type CommandPolicy = 'off' | 'allowlist' | 'all'
+export type CommandPolicy = 'off' | 'ask' | 'allowlist' | 'all'
 
 export interface BudgetSettings {
   /** 작업 전체 토큰 상한 (0=무제한). 도달 시 작업 중지 */

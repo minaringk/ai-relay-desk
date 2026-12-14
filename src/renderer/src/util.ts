@@ -1,6 +1,7 @@
 import type { ProviderStatus } from './api'
 
-const BRAND_HUES: Record<string, number> = { Anthropic: 18, OpenAI: 162, Google: 217 }
+// 회사 원래 색(예: Claude 주황)을 그대로 쓰지 않고 앱 팔레트 안에서 구분되는 색조로
+const BRAND_HUES: Record<string, number> = { Anthropic: 258, OpenAI: 168, Google: 212 }
 
 function hash(s: string): number {
   let x = 2166136261
@@ -34,6 +35,18 @@ export function modelLabel(ref: string | undefined): string {
   if (!ref) return '?'
   const i = ref.indexOf(':')
   return i < 0 ? ref : `${ref.slice(i + 1)} · ${ref.slice(0, i)}`
+}
+
+/** 초기화까지 남은 시간: "3시간 12분 후", "2일 후" */
+export function fmtUntil(ms: number | undefined, now = Date.now()): string {
+  if (!ms) return ''
+  const d = ms - now
+  if (d <= 0) return '초기화됨'
+  const m = Math.round(d / 60_000)
+  if (m < 60) return `${m}분 후`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h}시간 ${m % 60}분 후`
+  return `${Math.floor(h / 24)}일 ${h % 24}시간 후`
 }
 
 export function uid(): string {

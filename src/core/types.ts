@@ -77,6 +77,10 @@ export interface ProviderConfig {
   models?: string[]
   /** CLI 전용: 추가 인자 (예: --skip-trust) */
   cliArgs?: string
+  /** 같은 회사의 두 번째 이후 계정: 계정 이름 (예: "회사"). 기본 프로바이더는 비움 */
+  account?: string
+  /** CLI 계정 전용: 이 계정의 설정·로그인 폴더 (CLAUDE_CONFIG_DIR / CODEX_HOME 등). 비우면 CLI 기본 위치 */
+  configDir?: string
   /** mock 전용: N번째 호출(1부터)에서 에러 주입 */
   mockFailAt?: { call: number; kind: ErrorKind }[]
 }

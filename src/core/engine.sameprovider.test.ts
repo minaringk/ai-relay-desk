@@ -132,6 +132,18 @@ describe('같은 프로바이더의 다른 모델 조합', () => {
     expect(h.store.listItems(t.id).some((i) => i.kind === 'error' && /건너뜀/.test(i.content))).toBe(true)
   })
 
+  it('여러 계정: 기본 계정 구독 한도 소진 → 같은 계정의 Sonnet은 건너뛰고 같은 회사의 다른 계정(claude-cli~work)이 이어받는다', async () => {
+    const personal = new MockProvider({ id: 'claude-cli', script: () => ({ error: 'quota' }) })
+    const work = new MockProvider({ id: 'claude-cli~work' })
+    const h = makeHarness([personal, work], { settings: { skipSameProviderOnQuota: true } })
+    const t = h.engine.createTask({ goal: 'G', config: relayConfig(['claude-cli:opus', 'claude-cli:sonnet', 'claude-cli~work:opus']) })
+    await h.engine.send(t.id, 'go')
+    expect(handoffs(h, t.id)[0]).toMatchObject({ from: 'claude-cli:opus', to: 'claude-cli~work:opus', skipped: ['claude-cli:sonnet'] })
+    expect(personal.calls).toHaveLength(1)
+    expect(work.calls.length).toBeGreaterThan(0)
+    expect(h.store.getTask(t.id)!.status).not.toBe('error')
+  })
+
   it('API와 CLI는 다른 프로바이더로 취급: anthropic API quota → claude-cli는 건너뛰지 않음', async () => {
     const api = anthropic({ opus: 'quota' })
     const cli = new MockProvider({ id: 'claude-cli' })

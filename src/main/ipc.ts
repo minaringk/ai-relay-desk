@@ -1,6 +1,6 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FaultRule } from '../core/providers/faults'
 import { validateTaskConfig } from '../core/engine'
@@ -92,6 +92,23 @@ export function registerIpc(s: Services): void {
 
   ipcMain.handle('cli:detect', () => s.detectClis())
 
+  // ---------- 여러 계정 ----------
+  ipcMain.handle('providers:addAccount', async (_e, baseId: string, label: string) => {
+    const cfg = s.addAccount(String(baseId), String(label ?? ''))
+    if (cfg.type.startsWith('cli-')) await s.detectClis().catch(() => undefined)
+    return cfg.id
+  })
+  ipcMain.handle('providers:removeAccount', (_e, id: string) => {
+    s.removeAccount(String(id))
+    return true
+  })
+
+  // ---------- 잔여량 ----------
+  ipcMain.handle('limits:get', () => s.limits())
+  ipcMain.handle('limits:refresh', () => s.refreshLimits())
+  ipcMain.handle('limits:probe', (_e, id: string) => s.probeClaudeLimits(String(id)))
+  s.limitsListeners.push((all) => broadcast('limits:event', all))
+
   // ---------- 단일 채팅 ----------
   const chats = new Map<string, AbortController>()
   ipcMain.handle('chat:send', (_e, chatId: string, ref: string, messages: ChatMessage[], system?: string) => {
@@ -177,6 +194,12 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
 
 // ---------- 세션·워크트리 탐색기 ----------
 export function registerExplorerIpc(s: Services, ex: ExplorerHost): void {
+  // 계정 로그인: 이 계정의 설정 폴더를 지정해 터미널에서 CLI 로그인 실행 (토큰은 CLI가 직접 저장)
+  ipcMain.handle('providers:login', async (_e, id: string) => {
+    const cmd = s.loginCommand(String(id))
+    await ex.openTerminal(homedir(), cmd)
+    return '터미널에서 로그인을 마친 뒤 "다시 감지"를 누르세요.'
+  })
   ipcMain.handle('explorer:status', () => ex.status())
   ipcMain.handle('explorer:list', (_e, q: ExplorerQuery) => ex.list(q ?? {}))
   ipcMain.handle('explorer:refresh', () => ex.refresh().then(() => ex.status()))

@@ -1,6 +1,76 @@
+import { RefreshCw, Zap } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, usage, type ProviderStatus, type UsageRow } from '../api'
-import { fmtTokens, modelColor, modelLabel } from '../util'
+import { Meter, shortGroup, useLimits } from '../components/QuotaPanel'
+import { fmtTokens, fmtUntil, modelColor, modelLabel } from '../util'
+
+const SOURCE_NOTE = { 'claude-stream': 'Claude 실행 결과에서 갱신', 'codex-session': 'codex 세션 기록에서 읽음', 'agy-usage': 'agy usage 조회' } as const
+
+/** 구독 계정별 남은 사용량 (5시간·주간 창) */
+function LimitsSection({ providers }: { providers: ProviderStatus[] }) {
+  const [limits, refresh] = useLimits()
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+  const cli = providers.filter((p) => p.type.startsWith('cli-') && p.enabled && p.cliPath)
+  const run = async (key: string, fn: () => Promise<unknown>) => {
+    setBusy(key)
+    setErr('')
+    try {
+      await fn()
+    } catch (e) {
+      setErr(String((e as Error).message ?? e))
+    } finally {
+      setBusy('')
+    }
+  }
+  return (
+    <section style={{ marginBottom: 8 }}>
+      <div className="row between" style={{ maxWidth: 980, marginBottom: 10 }}>
+        <h2 style={{ margin: 0 }}>구독 남은 양</h2>
+        <button className="btn small ghost" disabled={!!busy} onClick={() => run('all', refresh)}>
+          <RefreshCw className="ico" style={{ width: 13, height: 13 }} /> 새로고침
+        </button>
+      </div>
+      {err && <div className="banner danger">{err}</div>}
+      <div className="limit-grid">
+        {cli.map((p) => {
+          const l = limits.find((x) => x.providerId === p.id)
+          return (
+            <div key={p.id} className="limit-card">
+              <div className="lc-head">
+                <b>{p.label.replace(/\s*\(.*\)$/, '')}</b>
+                <span className="muted small mono">{l?.plan ?? ''}</span>
+              </div>
+              {!l && <div className="muted small">{p.type === 'cli-claude' ? '아직 정보가 없습니다. 이 계정으로 한 번 실행하면 표시됩니다.' : '아직 정보가 없습니다.'}</div>}
+              {l?.groups.map((g, gi) => (
+                <div key={gi} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {g.name && <div className="limit-group-name">{shortGroup(g.name)}</div>}
+                  {g.windows.map((w) => (
+                    <div key={w.key} className="limit-row">
+                      <span>{w.label}</span>
+                      <Meter w={w} />
+                      <span className="pct">{w.disabled ? '꺼짐' : w.usedPct === undefined ? '?' : `${Math.round(100 - w.usedPct)}%`}</span>
+                      {w.resetsAt && !w.disabled ? <span className="reset">{fmtUntil(w.resetsAt)} 초기화</span> : null}
+                    </div>
+                  ))}
+                </div>
+              ))}
+              <div className="row between">
+                <span className="muted small">{l ? `${SOURCE_NOTE[l.source]} · ${new Date(l.updatedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}</span>
+                {p.type === 'cli-claude' && (
+                  <button className="btn small ghost" disabled={!!busy} title="haiku로 아주 짧은 호출을 한 번 해서 한도를 확인합니다 (사용량을 조금 씀)" onClick={() => run(p.id, () => api.limits.probe(p.id))}>
+                    <Zap className="ico" style={{ width: 13, height: 13 }} /> {busy === p.id ? '확인 중…' : '지금 확인'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        })}
+        {cli.length === 0 && <div className="muted small">설치·로그인된 CLI 계정이 없습니다.</div>}
+      </div>
+    </section>
+  )
+}
 
 const PERIODS = [
   { id: 'today', label: '오늘', since: () => new Date(new Date().toDateString()).getTime() },
@@ -40,7 +110,10 @@ export function UsageView({ providers }: { providers: ProviderStatus[] }) {
         </div>
       </header>
 
-      <div className="row" style={{ gap: 24, marginBottom: 20 }}>
+      <LimitsSection providers={providers} />
+
+      <h2>앱에서 쓴 토큰</h2>
+      <div className="row" style={{ gap: 12, marginBottom: 20 }}>
         <Stat label="총 토큰" value={fmtTokens(total.tokens)} />
         <Stat label="추정 비용" value={`$${total.cost.toFixed(4)}`} />
         <Stat label="호출 수" value={String(total.calls)} />
@@ -119,9 +192,9 @@ export function UsageView({ providers }: { providers: ProviderStatus[] }) {
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="card" style={{ minWidth: 150 }}>
-      <span className="muted small">{label}</span>
-      <strong style={{ fontSize: 18 }}>{value}</strong>
+    <div className="card" style={{ minWidth: 150, gap: 2 }}>
+      <span className="eyebrow">{label}</span>
+      <strong style={{ fontSize: 20, fontWeight: 600, letterSpacing: '-0.02em', fontFamily: 'var(--mono)' }}>{value}</strong>
     </div>
   )
 }

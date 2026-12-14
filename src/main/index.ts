@@ -103,6 +103,11 @@ app.whenReady().then(async () => {
   // 탐색기 인덱스는 시작 직후 백그라운드에서 증분 갱신 → 이후 폴더 감시
   if (!process.env['RELAY_SMOKE_NO_EXPLORER'])
     setTimeout(() => void explorer.refresh().finally(() => explorer.startWatch()), process.env['RELAY_SMOKE'] ? 0 : 1500)
+  // 잔여량: 시작 직후 한 번, 이후 3분마다 (쿼터를 쓰지 않는 조회만)
+  if (!process.env['RELAY_SMOKE']) {
+    void services.refreshLimits()
+    setInterval(() => void services.refreshLimits(), 3 * 60_000).unref()
+  }
   createWindow()
   app.on('activate', () => {
     // Dock 아이콘 클릭: 창이 없으면 새로 만들고, 있으면 커서 모니터로 옮겨 앞으로

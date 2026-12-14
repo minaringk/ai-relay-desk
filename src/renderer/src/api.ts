@@ -1,6 +1,8 @@
 // 렌더러용 타입 있는 IPC 클라이언트 (Node 접근 없음 — preload가 노출한 window.api만 사용)
 import type { ChatMessage, RunResult, Settings, StreamEvent, ProviderError } from '@core/types'
 import type { PriceTable } from '@core/pricing'
+import type { AccountLimits } from '@core/limits'
+export type { AccountLimits, LimitWindow } from '@core/limits'
 
 export interface ProviderStatus {
   id: string
@@ -19,6 +21,8 @@ export interface ProviderStatus {
   cliArgs?: string
   cliLoggedIn?: boolean
   cliLogin?: string
+  account?: string
+  configDir?: string
 }
 
 export type ChatEvent =
@@ -35,7 +39,7 @@ const bridge = (window as unknown as { api: Bridge }).api
 const call = <T,>(channel: string, ...args: unknown[]) => bridge.invoke(channel, ...args) as Promise<T>
 
 export const api = {
-  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'explorer:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
+  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'explorer:event' | 'limits:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
   settings: {
     get: () => call<Settings>('settings:get'),
     set: (s: Settings) => call<Settings>('settings:set', s)
@@ -51,7 +55,15 @@ export const api = {
   },
   providers: {
     status: () => call<ProviderStatus[]>('providers:status'),
-    test: (id: string) => call<{ ok: boolean; models?: string[]; error?: string; reply?: string; seconds?: number }>('providers:test', id)
+    test: (id: string) => call<{ ok: boolean; models?: string[]; error?: string; reply?: string; seconds?: number }>('providers:test', id),
+    addAccount: (baseId: string, label: string) => call<string>('providers:addAccount', baseId, label),
+    removeAccount: (id: string) => call<boolean>('providers:removeAccount', id),
+    login: (id: string) => call<string>('providers:login', id)
+  },
+  limits: {
+    get: () => call<AccountLimits[]>('limits:get'),
+    refresh: () => call<AccountLimits[]>('limits:refresh'),
+    probe: (id: string) => call<AccountLimits | undefined>('limits:probe', id)
   },
   chat: {
     send: (chatId: string, ref: string, messages: ChatMessage[], system?: string) => call<void>('chat:send', chatId, ref, messages, system),

@@ -1,3 +1,4 @@
+import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react'
 import type { ProviderStatus } from '../api'
 import { modelColor } from '../util'
 import { ModelSelect } from './ModelSelect'
@@ -35,13 +36,13 @@ export function ChainEditor({ providers, chain, onChange, primaryLabel = '주 �
           {!single && (
             <>
               <button className="icon-btn" title="위로" disabled={i === 0} onClick={() => move(i, -1)}>
-                ↑
+                <ArrowUp className="ico" />
               </button>
               <button className="icon-btn" title="아래로" disabled={i === list.length - 1} onClick={() => move(i, 1)}>
-                ↓
+                <ArrowDown className="ico" />
               </button>
               <button className="icon-btn" title="삭제" disabled={list.length === 1} onClick={() => remove(i)}>
-                ✕
+                <X className="ico" />
               </button>
             </>
           )}
@@ -49,7 +50,7 @@ export function ChainEditor({ providers, chain, onChange, primaryLabel = '주 �
       ))}
       {!single && (
         <button className="btn ghost small" onClick={() => onChange([...list.filter(Boolean), ''])}>
-          + 폴백 모델 추가
+          <Plus className="ico" /> 폴백 모델 추가
         </button>
       )}
     </div>

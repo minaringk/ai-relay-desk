@@ -1,3 +1,4 @@
+import { AlertTriangle, Bot, GitBranch, ListChecks, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { EXPLORER_SOURCES, SOURCE_LABEL, type ExplorerItem, type ExplorerMessage, type ExplorerRow, type ExplorerSource } from '@core/explorer/types'
 import { api, errMsg, explorer, type ExplorerEvent, type ExplorerStatus, type GitStatus, type ProviderStatus } from '../api'
@@ -5,12 +6,12 @@ import { ChainEditor } from '../components/ChainEditor'
 import { Markdown } from '../components/Markdown'
 
 const SOURCE_COLOR: Record<ExplorerSource, string> = {
-  claude: '#c15f3c',
+  claude: '#7c5ce0',
   codex: '#10a37f',
   gemini: '#4285f4',
-  orca: '#8e5cd9',
+  orca: '#d0477a',
   git: '#5f6b7a',
-  app: '#4f6bed'
+  app: '#5d6b10'
 }
 const STATUS_LABEL = { running: '진행 중', done: '완료', error: '오류', idle: '대기' }
 const PERIODS = [
@@ -111,7 +112,7 @@ export function ExplorerView({ providers, defaultChain, openTask }: { providers:
         <div style={{ flex: 1 }} />
         {!!status?.warnings.length && (
           <button className="btn small ghost" onClick={() => setShowWarnings(!showWarnings)} title="읽지 못해 건너뛴 파일">
-            ⚠ 경고 {status.warnings.length}
+            <AlertTriangle className="ico" style={{ width: 13, height: 13, verticalAlign: '-2px' }} /> 경고 {status.warnings.length}
           </button>
         )}
         <button className="btn small" onClick={refresh} disabled={!!progress}>
@@ -226,7 +227,8 @@ function GroupRows({ groupKey, rows, collapsed, toggle, selected, onSelect }: { 
 }
 
 function Row({ r, sel, onSelect }: { r: ExplorerRow; sel: boolean; onSelect: (r: ExplorerRow) => void }) {
-  const kindIcon = r.kind === 'worktree' ? '🌿 ' : r.kind === 'agent' ? '🤖 ' : r.kind === 'task' ? '📋 ' : ''
+  const KindIcon = r.kind === 'worktree' ? GitBranch : r.kind === 'agent' ? Bot : r.kind === 'task' ? ListChecks : null
+  const kindIcon = KindIcon ? <KindIcon className="ico" style={{ width: 13, height: 13, verticalAlign: '-2px', marginRight: 5, color: 'var(--muted)' }} /> : null
   return (
     <tr className={`ex-row ${sel ? "sel" : ""}`} onClick={() => onSelect(r)}>
       <td>
@@ -291,7 +293,7 @@ function Detail({ row, providers, defaultChain, onClose, openTask }: { row: Expl
         <div className="row between" style={{ flexWrap: 'nowrap' }}>
           <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.title || row.firstMessage || row.nativeId}</strong>
           <button className="icon-btn" onClick={onClose} title="닫기">
-            ✕
+            <X className="ico" />
           </button>
         </div>
         <div className="meta">
@@ -363,7 +365,7 @@ function Detail({ row, providers, defaultChain, onClose, openTask }: { row: Expl
         {git && (
           <div className="git-sum">
             <span>
-              🌿 <b>{git.branch ?? '?'}</b>
+              <GitBranch className="ico" style={{ width: 13, height: 13, verticalAlign: '-2px' }} /> <b>{git.branch ?? '?'}</b>
               {git.upstream ? ` → ${git.upstream}` : ''}
             </span>
             {(git.ahead > 0 || git.behind > 0) && (

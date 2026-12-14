@@ -1,3 +1,4 @@
+import { AlertTriangle, Download, Folder } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
@@ -195,7 +196,7 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
           </header>
           {editLedger === null ? (
             <div className="ledger-body">
-              {task.workdir && <div className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }}>📁 {task.workdir}</div>}
+              {task.workdir && <div className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }}><Folder className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {task.workdir}</div>}
               <Markdown text={task.ledger} />
             </div>
           ) : (
@@ -231,12 +232,12 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
     case 'import':
       return (
         <details className="import-block">
-          <summary>📥 가져온 외부 세션 기록 · {String(meta.from ?? '')} (펼쳐 보기)</summary>
+          <summary><Download className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> 가져온 외부 세션 기록 · {String(meta.from ?? '')} (펼쳐 보기)</summary>
           <pre>{item.content}</pre>
         </details>
       )
     case 'error':
-      return <div className="event error">⚠ {item.content}</div>
+      return <div className="event error"><AlertTriangle className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {item.content}</div>
     case 'command': {
       const code = meta.code as number | undefined
       return <div className={`command ${code === undefined ? '' : code === 0 ? 'ok' : 'fail'}`}>{item.content}</div>

@@ -7,7 +7,8 @@ import { ExplorerHost } from './explorerHost'
 import { Projects } from './projects'
 import { Automations } from './automations'
 import { CliServer } from './cliServer'
-import { registerAutomationIpc, registerCliIpc, registerPortsIpc, registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
+import { HookRunner } from './hooks'
+import { registerAutomationIpc, registerCliIpc, registerHookIpc, registerPortsIpc, registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -126,6 +127,9 @@ app.whenReady().then(async () => {
   void cli.start().catch((e) => console.error('[relay cli]', e))
   app.on('will-quit', () => cli.stop())
   registerCliIpc(cli)
+  const hooks = new HookRunner(services, engineHost)
+  hooks.cliConfig = cli.configPath
+  registerHookIpc(hooks, engineHost)
   // 탐색기 인덱스는 시작 직후 백그라운드에서 증분 갱신 → 이후 폴더 감시
   if (!process.env['RELAY_SMOKE_NO_EXPLORER'])
     setTimeout(() => void explorer.refresh().finally(() => explorer.startWatch()), process.env['RELAY_SMOKE'] ? 0 : 1500)

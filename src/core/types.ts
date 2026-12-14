@@ -130,6 +130,8 @@ export interface Settings {
   projects?: ProjectConfig[]
   /** 워크트리 정리 규칙 */
   cleanup?: CleanupRule
+  /** 훅: 작업 이벤트마다 실행할 셸 명령 */
+  hooks?: import('./hooks').Hook[]
 }
 
 export interface ProjectConfig {

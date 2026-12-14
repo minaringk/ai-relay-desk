@@ -2,7 +2,8 @@ import { LogIn, Plus, Trash2, UserPlus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { PriceTable } from '@core/pricing'
 import type { CommandPolicy, ProviderConfig, ProviderType, Settings } from '@core/types'
-import { api, cliTool, errMsg, type ProviderStatus } from '../api'
+import { api, cliTool, errMsg, hooksApi, type Hook, type HookRun, type ProviderStatus } from '../api'
+import { HOOK_EVENTS } from '@core/hooks'
 import { ChainEditor } from '../components/ChainEditor'
 import { EXPLORER_SOURCES, SOURCE_LABEL } from '@core/explorer/types'
 import { explorer, type ExplorerStatus } from '../api'
@@ -104,6 +105,7 @@ export function SettingsView({ providers, refresh }: Props) {
       )}
 
       <CliSection />
+      <HooksSection />
 
       <section>
         <h2>화면</h2>
@@ -580,6 +582,111 @@ relay send <id> "테스트도 추가해줘" --wait
 relay term new --dir ~/work/app --cmd "npm run dev"
 relay term wait t1 --idle 3000 && relay term read t1 --lines 30
 relay agent-context   # 에이전트용 명령 설명(JSON)`}</pre>
+    </section>
+  )
+}
+
+/** 훅: 작업 이벤트마다 셸 명령 실행 */
+function HooksSection() {
+  const [list, setList] = useState<Hook[]>([])
+  const [log, setLog] = useState<HookRun[]>([])
+  const [dirty, setDirty] = useState(false)
+  const [msg, setMsg] = useState('')
+  useEffect(() => {
+    void hooksApi.get().then((r) => {
+      setList(r.hooks)
+      setLog(r.log)
+    })
+    return api.on<HookRun[]>('hooks:event', setLog)
+  }, [])
+  const patch = (i: number, p: Partial<Hook>) => {
+    setList((l) => l.map((h, j) => (j === i ? { ...h, ...p } : h)))
+    setDirty(true)
+  }
+  return (
+    <section>
+      <h2>훅</h2>
+      <p className="muted small">
+        작업이 시작·완료·오류·중지되거나, 작업자가 질문하거나, 다른 모델로 인계되거나, 오케스트레이션이 결정을 기다리거나 끝날 때 셸 명령을 실행합니다. 작업 폴더에서 <span className="mono">zsh -lc</span>로 실행하고(2분 제한) <span className="mono">RELAY_EVENT · RELAY_TASK_ID · RELAY_TASK_TITLE · RELAY_TASK_STATUS · RELAY_WORKDIR · RELAY_BRANCH · RELAY_QUESTION · RELAY_HANDOFF_FROM/TO/REASON</span>을 넘깁니다. 훅 안에서 <span className="mono">relay</span> CLI도 쓸 수 있습니다. 같은 훅은 작업마다 5초에 한 번만 실행됩니다.
+      </p>
+      {list.map((h, i) => (
+        <div key={h.id || i} className="hook-row">
+          <input type="checkbox" checked={h.enabled} title="켜기" onChange={(e) => patch(i, { enabled: e.target.checked })} />
+          <input className="name" value={h.name} placeholder="이름" onChange={(e) => patch(i, { name: e.target.value })} />
+          <select value={h.event} onChange={(e) => patch(i, { event: e.target.value as Hook['event'] })}>
+            {HOOK_EVENTS.map((ev) => (
+              <option key={ev.id} value={ev.id}>
+                {ev.label}
+              </option>
+            ))}
+          </select>
+          <input className="mono cmd" value={h.command} placeholder='예: osascript -e "display notification \"$RELAY_TASK_TITLE\" with title \"완료\""' onChange={(e) => patch(i, { command: e.target.value })} />
+          <button
+            className="btn small ghost"
+            title="가장 최근 작업 정보로 한 번 실행"
+            onClick={async () => {
+              setMsg('')
+              try {
+                const r = await hooksApi.test(h)
+                setMsg(`테스트: 종료 코드 ${r.code} · ${r.ms}ms${r.output ? ` · ${r.output.slice(-200)}` : ''}`)
+              } catch (e) {
+                setMsg(errMsg(e))
+              }
+            }}
+          >
+            테스트
+          </button>
+          <button
+            className="icon-btn"
+            title="삭제"
+            onClick={() => {
+              setList((l) => l.filter((_, j) => j !== i))
+              setDirty(true)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ))}
+      <div className="row" style={{ gap: 6 }}>
+        <button
+          className="btn small ghost"
+          onClick={() => {
+            setList((l) => [...l, { id: crypto.randomUUID(), name: '', event: 'task.done', command: '', enabled: true }])
+            setDirty(true)
+          }}
+        >
+          + 훅 추가
+        </button>
+        {dirty && (
+          <button
+            className="btn small primary"
+            onClick={async () => {
+              setList(await hooksApi.save(list))
+              setDirty(false)
+              setMsg('저장했습니다')
+            }}
+          >
+            저장
+          </button>
+        )}
+        {msg && <span className="small muted">{msg}</span>}
+      </div>
+      {log.length > 0 && (
+        <details className="small" style={{ marginTop: 6 }}>
+          <summary>최근 실행 ({log.length})</summary>
+          {log.slice(0, 20).map((r) => (
+            <div key={r.id} className="hook-log">
+              <span className={`pill ${r.running ? 'running' : r.code === 0 ? 'merged' : 'bad'}`}>{r.running ? '실행 중' : `코드 ${r.code}`}</span>
+              <span>{new Date(r.at).toLocaleTimeString('ko-KR')}</span>
+              <span className="mono">{r.event}</span>
+              <span>{r.name}</span>
+              <span className="muted">{r.taskTitle}</span>
+              {r.output && <pre className="mono">{r.output.slice(-600)}</pre>}
+            </div>
+          ))}
+        </details>
+      )}
     </section>
   )
 }

@@ -582,3 +582,6 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 5
 .board-msg .from.human { color: var(--accent-text, var(--accent)); border-color: var(--accent); }
 .memo-box { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px; background: var(--bg-elev); }
 .cli-example { background: var(--code-bg); padding: 8px 10px; border-radius: 6px; overflow-x: auto; white-space: pre; }
+.hook-row { display: grid; grid-template-columns: 18px 120px 170px minmax(0, 1fr) auto auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.hook-log { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 3px 0; border-top: 1px solid var(--border); }
+.hook-log pre { width: 100%; margin: 2px 0 0; padding: 4px 6px; background: var(--code-bg); border-radius: 4px; white-space: pre-wrap; max-height: 120px; overflow: auto; }

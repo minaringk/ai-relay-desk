@@ -24,6 +24,8 @@ import type { PtyHost } from './ptyHost'
 import type { Projects } from './projects'
 import type { Automations } from './automations'
 import type { CliServer } from './cliServer'
+import type { HookRunner } from './hooks'
+import type { Hook } from '../core/hooks'
 import { createTaskFrom, type NewTaskInput } from './taskFactory'
 import { accountEnv, type CliType } from '../core/node/cli'
 import { shellQuote } from '../core/explorer/open'
@@ -523,4 +525,12 @@ export function registerCliIpc(cli: CliServer): void {
     writeFileSync(CLI_LINK, `#!/bin/sh\n# AI Relay Desk CLI (앱이 만든 파일)\nELECTRON_RUN_AS_NODE=1 exec ${q(process.execPath)} ${q(cliScriptPath())} "$@"\n`, { mode: 0o755 })
     return CLI_LINK
   })
+}
+
+// ---------- 훅 ----------
+export function registerHookIpc(h: HookRunner, host: EngineHost): void {
+  ipcMain.handle('hooks:get', () => ({ hooks: h.hooks(), log: h.log }))
+  ipcMain.handle('hooks:save', (_e, list: Hook[]) => h.save(Array.isArray(list) ? list : []))
+  /** 테스트 실행: 가장 최근 작업(없으면 빈 값)을 넣어 한 번 실행 */
+  ipcMain.handle('hooks:test', (_e, hook: Hook) => h.run({ ...hook, id: hook.id || 'test' }, hook.event, host.store.listTasks()[0]))
 }

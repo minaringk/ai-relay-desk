@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EngineHost } from './engineHost'
 import { ExplorerHost } from './explorerHost'
-import { registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
+import { Projects } from './projects'
+import { registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -101,6 +102,10 @@ app.whenReady().then(async () => {
   app.on('will-quit', () => services.permissions.close())
   registerTaskIpc(services, engineHost)
   registerOrchIpc(services, engineHost)
+  const projects = new Projects(services, engineHost)
+  services.projects = projects
+  registerProjectIpc(projects)
+  if (!process.env['RELAY_SMOKE']) projects.startAuto()
   const explorer = new ExplorerHost(services, engineHost)
   const terms = new PtyHost()
   explorer.pty = terms

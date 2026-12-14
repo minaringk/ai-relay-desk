@@ -59,6 +59,7 @@ function rowToTask(r: Row): Task {
     worktree: r.worktree ? JSON.parse(r.worktree as string) : undefined,
     parentId: (r.parent_id as string) || undefined,
     orch: r.orch ? JSON.parse(r.orch as string) : undefined,
+    question: r.question ? JSON.parse(r.question as string) : undefined,
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at)
   }
@@ -89,6 +90,7 @@ export class SqliteStore implements Store {
     if (!cols.includes('worktree')) this.db.exec('ALTER TABLE tasks ADD COLUMN worktree TEXT')
     if (!cols.includes('parent_id')) this.db.exec('ALTER TABLE tasks ADD COLUMN parent_id TEXT')
     if (!cols.includes('orch')) this.db.exec('ALTER TABLE tasks ADD COLUMN orch TEXT')
+    if (!cols.includes('question')) this.db.exec('ALTER TABLE tasks ADD COLUMN question TEXT')
     const r = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM messages').get() as Row
     this.seq = Number(r.m)
   }
@@ -99,8 +101,8 @@ export class SqliteStore implements Store {
 
   createTask(t: Task): void {
     this.db
-      .prepare('INSERT INTO tasks (id,title,goal,workdir,config,ledger,status,active,pending,worktree,parent_id,orch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(t.id, t.title, t.goal, t.workdir ?? null, JSON.stringify(t.config), t.ledger, t.status, JSON.stringify(t.active), t.pending ? JSON.stringify(t.pending) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.parentId ?? null, t.orch ? JSON.stringify(t.orch) : null, t.createdAt, t.updatedAt)
+      .prepare('INSERT INTO tasks (id,title,goal,workdir,config,ledger,status,active,pending,worktree,parent_id,orch,question,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(t.id, t.title, t.goal, t.workdir ?? null, JSON.stringify(t.config), t.ledger, t.status, JSON.stringify(t.active), t.pending ? JSON.stringify(t.pending) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.parentId ?? null, t.orch ? JSON.stringify(t.orch) : null, t.question ? JSON.stringify(t.question) : null, t.createdAt, t.updatedAt)
   }
 
   getTask(id: string): Task | undefined {
@@ -113,8 +115,8 @@ export class SqliteStore implements Store {
     if (!cur) throw new Error(`task not found: ${id}`)
     const t: Task = { ...cur, ...patch, updatedAt: Date.now() }
     this.db
-      .prepare('UPDATE tasks SET title=?, goal=?, workdir=?, config=?, ledger=?, status=?, active=?, pending=?, worktree=?, parent_id=?, orch=?, updated_at=? WHERE id=?')
-      .run(t.title, t.goal, t.workdir ?? null, JSON.stringify(t.config), t.ledger, t.status, JSON.stringify(t.active), t.pending ? JSON.stringify(t.pending) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.parentId ?? null, t.orch ? JSON.stringify(t.orch) : null, t.updatedAt, id)
+      .prepare('UPDATE tasks SET title=?, goal=?, workdir=?, config=?, ledger=?, status=?, active=?, pending=?, worktree=?, parent_id=?, orch=?, question=?, updated_at=? WHERE id=?')
+      .run(t.title, t.goal, t.workdir ?? null, JSON.stringify(t.config), t.ledger, t.status, JSON.stringify(t.active), t.pending ? JSON.stringify(t.pending) : null, t.worktree ? JSON.stringify(t.worktree) : null, t.parentId ?? null, t.orch ? JSON.stringify(t.orch) : null, t.question ? JSON.stringify(t.question) : null, t.updatedAt, id)
     return t
   }
 

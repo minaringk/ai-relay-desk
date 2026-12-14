@@ -7,7 +7,7 @@ import { SourceControl } from './SourceControl'
 const STATUS_LABEL: Record<DiffFile['status'], string> = { A: '추가', M: '수정', D: '삭제', '?': '새 파일' }
 
 /** 작업의 변경 사항: 워크트리면 만든 시점 대비, 아니면 작업 폴더 저장소의 HEAD 대비 */
-export function ChangesPanel({ task, providers, onCount }: { task: TaskWithRun; providers: ProviderStatus[]; onCount?: (n: number) => void }) {
+export function ChangesPanel({ task, providers, onCount, onOpenFile }: { task: TaskWithRun; providers: ProviderStatus[]; onCount?: (n: number) => void; onOpenFile?: (f: string) => void }) {
   const agents = agentChoices(providers)
   const [data, setData] = useState<TaskChanges>()
   const [err, setErr] = useState('')
@@ -75,6 +75,12 @@ export function ChangesPanel({ task, providers, onCount }: { task: TaskWithRun; 
           <span className="mono small path" title={file}>
             {file}
           </span>
+          <div style={{ flex: 1 }} />
+          {onOpenFile && data?.files.find((f) => f.path === file)?.status !== 'D' && (
+            <button className="btn small ghost" title="파일 탭에서 전체 내용 보기·편집" onClick={() => onOpenFile(file)}>
+              전체 파일
+            </button>
+          )}
         </div>
         <DiffView text={diff} />
       </div>

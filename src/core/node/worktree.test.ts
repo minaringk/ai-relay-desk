@@ -134,3 +134,19 @@ describe('소스 관리: 커밋 → 원본에 합치기', () => {
     expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('ORIGINAL\n')
   })
 })
+
+describe('프로젝트 기준(baseRef)', () => {
+  it('기준 브랜치의 커밋에서 워크트리를 만들고, 없는 기준은 거부', async () => {
+    const { base, repo } = makeRepo()
+    g(repo, 'checkout', '-qb', 'release')
+    writeFileSync(join(repo, 'a.txt'), 'release\n')
+    g(repo, 'commit', '-qam', 'release change')
+    g(repo, 'checkout', '-q', 'main')
+    const { info } = await createTaskWorktree({ workdir: repo, root: join(base, 'wts'), id: 'baseref01', title: 'b', baseRef: 'release' })
+    expect(readFileSync(join(info.path, 'a.txt'), 'utf8')).toBe('release\n')
+    expect(info.baseBranch).toBe('release')
+    await expect(createTaskWorktree({ workdir: repo, root: join(base, 'wts'), id: 'baseref02', title: 'b', baseRef: 'nope' })).rejects.toThrow("기준 'nope'")
+    const { listRefs } = await import('./worktree')
+    expect(await listRefs(repo)).toEqual(expect.arrayContaining(['main', 'release', info.branch]))
+  })
+})

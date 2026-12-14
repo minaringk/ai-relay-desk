@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, tasks, term, type EngineEvent, type ProviderStatus, type TaskWithRun, type TermEvent } from './api'
-import { BarChart3, FolderSearch, LayoutList, MessageSquare, Plus, Settings2, SquareTerminal } from 'lucide-react'
+import { BarChart3, FolderGit2, FolderSearch, LayoutList, MessageSquare, Plus, Settings2, SquareTerminal } from 'lucide-react'
 import { ApprovalModal } from './components/ApprovalModal'
 import { QuotaPanel } from './components/QuotaPanel'
 import { Resizer, useStoredSize } from './components/Resizer'
 import { applyAccent } from './theme'
 import { BoardView } from './views/BoardView'
+import { ProjectsView } from './views/ProjectsView'
 import { TerminalView } from './views/TerminalView'
 import { ChatView } from './views/ChatView'
 import { ExplorerView } from './views/ExplorerView'
@@ -14,7 +15,7 @@ import { SettingsView } from './views/SettingsView'
 import { TaskView } from './views/TaskView'
 import { UsageView } from './views/UsageView'
 
-type View = { name: 'new' } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' } | { name: 'explorer' } | { name: 'board' } | { name: 'terminal'; id?: string }
+type View = { name: 'new'; workdir?: string } | { name: 'projects' } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' } | { name: 'explorer' } | { name: 'board' } | { name: 'terminal'; id?: string }
 
 const FLOW_NAME: Record<string, string> = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester', panel: 'Panel' }
 
@@ -114,7 +115,7 @@ export function App() {
           {taskList.length === 0 && <div className="muted small" style={{ padding: '6px 10px' }}>아직 작업이 없습니다.</div>}
           {orderTasks(taskList).map((t) => (
             <button key={t.id} className={`task-item ${t.parentId ? 'child' : ''} ${view.name === 'task' && view.id === t.id ? 'active' : ''}`} onClick={() => nav({ name: 'task', id: t.id })} title={t.status}>
-              <span className={`dot ${t.status}`} />
+              <span className={`dot ${t.question && !t.running ? "ask" : t.status}`} />
               <div className="t">{t.title}</div>
               <div className="s">
                 {t.orch ? `Orchestrate · ${t.orch.subtasks.filter((s) => s.status === 'merged' || s.status === 'skipped').length}/${t.orch.subtasks.length || '?'}` : FLOW_NAME[t.config.flow] ?? t.config.flow} · {new Date(t.updatedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
@@ -126,6 +127,9 @@ export function App() {
           <button className={view.name === 'board' ? 'active' : ''} onClick={() => nav({ name: 'board' })}>
             <LayoutList className="ico" /> 현황
             {taskList.some((t) => t.running) && <span className="nav-badge mono">{taskList.filter((t) => t.running).length}</span>}
+          </button>
+          <button className={view.name === 'projects' ? 'active' : ''} onClick={() => nav({ name: 'projects' })}>
+            <FolderGit2 className="ico" /> 프로젝트
           </button>
           <button className={view.name === 'terminal' ? 'active' : ''} onClick={() => nav({ name: 'terminal', id: lastTerm.current })}>
             <SquareTerminal className="ico" /> 터미널
@@ -148,7 +152,8 @@ export function App() {
       </aside>
       <main className="main">
         <div className="drag-region" />
-        {view.name === 'new' && <NewTaskView providers={providers} defaultChain={defaultChain} onCreated={(id) => nav({ name: 'task', id })} />}
+        {view.name === 'new' && <NewTaskView key={view.workdir ?? ''} initialWorkdir={view.workdir} providers={providers} defaultChain={defaultChain} onCreated={(id) => nav({ name: 'task', id })} />}
+        {view.name === 'projects' && <ProjectsView onNewTask={(workdir) => nav({ name: 'new', workdir })} />}
         {view.name === 'task' && (
           <TaskView
             key={view.id}

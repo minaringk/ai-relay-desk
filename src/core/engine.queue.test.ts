@@ -77,3 +77,22 @@ describe('미리 보내기 대기열', () => {
     expect(h.engine.getQueue(t.id)).toEqual([])
   })
 })
+
+describe('작업자 질문 감지', () => {
+  it('마지막 줄의 QUESTION:/질문: → task.question, 코드 블록 안이나 본문 앞부분은 무시, 다음 메시지가 답', async () => {
+    const { extractQuestion } = await import('./engine')
+    expect(extractQuestion('작업 중\nQUESTION: A와 B 중 무엇?')).toBe('A와 B 중 무엇?')
+    expect(extractQuestion('**질문**: 배포할까요?')).toBe('배포할까요?')
+    expect(extractQuestion('```\nQUESTION: 예시\n```\n끝')).toBeUndefined()
+    expect(extractQuestion(['QUESTION: 오래된 줄', ...Array(12).fill('본문')].join('\n'))).toBeUndefined()
+    const { MockProvider } = await import('./providers/mock')
+    const { makeHarness, relayConfig } = await import('./testkit')
+    let n = 0
+    const h = makeHarness([new MockProvider({ id: 'm', script: () => ({ text: ++n === 1 ? '진행 불가\nQUESTION: 어느 DB?' : 'Postgres로 완료' }) })])
+    const t = h.engine.createTask({ goal: 'g', config: relayConfig(['m:x']) })
+    await h.engine.send(t.id, 'go')
+    expect(h.store.getTask(t.id)!.question?.text).toBe('어느 DB?')
+    await h.engine.send(t.id, 'Postgres')
+    expect(h.store.getTask(t.id)!.question).toBeUndefined()
+  })
+})

@@ -65,6 +65,8 @@ export class Services {
   private limitsFile: JsonFile<Record<string, AccountLimits>>
   private limitsCache: Record<string, AccountLimits>
   limitsListeners: ((all: AccountLimits[]) => void)[] = []
+  /** 프로젝트 목록·워크트리 정리 (main에서 연결) */
+  projects?: import('./projects').Projects
   /** CLI 작업자의 권한 질문을 화면에 띄우는 함수 (EngineHost가 연결) */
   permissionAsk?: (q: PermissionQuestion, signal: AbortSignal) => Promise<PermissionAnswer>
   readonly permissions = new PermissionBroker({ ask: (q, signal) => (this.permissionAsk ? this.permissionAsk(q, signal) : Promise.resolve('deny')) })

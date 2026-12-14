@@ -110,6 +110,9 @@ export const tasks = {
   fileDiff: (id: string, file: string) => call<string>('tasks:fileDiff', id, file),
   removeWorktree: (id: string, deleteBranch: boolean) => call<Task>('tasks:removeWorktree', id, deleteBranch),
   source: (id: string) => call<SourceInfo>('tasks:source', id),
+  files: (id: string, query: string) => call<{ total: number; files: string[] }>('tasks:files', id, query),
+  readFile: (id: string, rel: string) => call<{ content: string; size: number; binary: boolean; truncated: boolean }>('tasks:readFile', id, rel),
+  writeFile: (id: string, rel: string, content: string) => call<void>('tasks:writeFile', id, rel, content),
   commit: (id: string, message: string) => call<string>('tasks:commit', id, message),
   merge: (id: string, opts: { squash?: boolean; message?: string }) => call<{ ok: true; head: string } | { ok: false; conflicts: string[]; message: string }>('tasks:merge', id, opts),
   pushPr: (id: string, opts: { title: string; body?: string; draft?: boolean }) => call<string>('tasks:pushPr', id, opts),
@@ -243,5 +246,26 @@ export const orch = {
   approve: (id: string, subtasks: { key: string; title: string; instructions: string; dependsOn: string[] }[]) => call<void>('orch:approve', id, subtasks),
   resolve: (id: string, key: string, action: 'retry' | 'skip' | 'resolved') => call<void>('orch:resolve', id, key, action),
   stop: (id: string) => call<void>('orch:stop', id),
+  /** 하위 작업의 질문에 답하기 */
+  answer: (id: string, key: string, text: string) => call<void>('orch:answer', id, key, text),
   resume: (id: string) => call<void>('orch:resume', id)
+}
+
+// ---------- 프로젝트 · 워크트리 정리 ----------
+import type { CleanupRule, ProjectConfig } from '@core/types'
+import type { CleanupCandidate } from '@core/cleanup'
+export type ProjectRow = ProjectConfig & { branch?: string; missing: boolean; worktrees: number; tasks: number }
+export type { CleanupCandidate, CleanupRule, ProjectConfig }
+export const projects = {
+  list: () => call<ProjectRow[]>('projects:list'),
+  add: (dir: string) => call<ProjectRow[]>('projects:add', dir),
+  update: (path: string, patch: { name?: string; baseRef?: string; hidden?: boolean }) => call<ProjectConfig[]>('projects:update', path, patch),
+  remove: (path: string) => call<ProjectConfig[]>('projects:remove', path),
+  refs: (path: string) => call<string[]>('projects:refs', path)
+}
+export const cleanup = {
+  rule: () => call<CleanupRule>('cleanup:rule'),
+  setRule: (patch: { olderThanDays?: number; auto?: boolean }) => call<CleanupRule>('cleanup:setRule', patch),
+  preview: () => call<CleanupCandidate[]>('cleanup:preview'),
+  run: () => call<{ removed: number; skipped: number; errors: string[] }>('cleanup:run')
 }

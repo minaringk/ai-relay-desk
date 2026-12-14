@@ -3,7 +3,7 @@ import { LEDGER_INSTRUCTIONS } from './ledger'
 import type { HandoffReason, RoleName, TimelineItem } from './types'
 
 export const DEFAULT_ROLE_PROMPTS: Record<RoleName, string> = {
-  worker: '너는 WORKER다. 목표를 달성하기 위해 실제 결과물(코드, 문서, 답변)을 작성한다. 리뷰나 검증 결과가 주어지면 지적 사항을 모두 반영해 수정한다.',
+  worker: '너는 WORKER다. 목표를 달성하기 위해 실제 결과물(코드, 문서, 답변)을 작성한다. 리뷰나 검증 결과가 주어지면 지적 사항을 모두 반영해 수정한다. 사람만 정할 수 있는 결정이 없으면 진행할 수 없을 때만, 추측하지 말고 답 마지막 줄에 `QUESTION: <질문>`을 적고 멈춘다.',
   reviewer:
     '너는 REVIEWER다. WORKER가 만든 결과물을 비판적으로 검토한다. 정확성·누락·버그·보안·요구사항 충족을 확인하고 구체적인 수정 지시를 bullet로 적어라. 응답 첫 줄은 반드시 "VERDICT: PASS" 또는 "VERDICT: FAIL" 이어야 한다. 사소한 취향 문제만 남았다면 PASS.',
   tester: '너는 TESTER다. 검증 명령의 실패 로그를 분석해 원인과 고칠 위치를 짧고 구체적으로 정리한다. 직접 고치지 말고 WORKER가 따를 지시만 써라.',

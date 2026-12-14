@@ -1,7 +1,8 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { commitAll, createTaskWorktree, fileDiff, listChanges, mergeIntoTarget, pushBranch, removeTaskWorktree, repoInfo, sourceStatus } from '../core/node/worktree'
+import { commitAll, createTaskWorktree, fileDiff, listChanges, listRefs, mergeIntoTarget, pushBranch, removeTaskWorktree, repoInfo, sourceStatus } from '../core/node/worktree'
 import { detectBinary } from '../core/node/detect'
+import { filterFiles, listFiles, readText, writeText } from '../core/node/files'
 import { Orchestrator } from '../core/orchestrator'
 import { nodeOrchDeps } from '../core/node/orchDeps'
 import { execFile } from 'node:child_process'
@@ -19,6 +20,7 @@ import type { ExplorerQuery, ExplorerSource } from '../core/explorer/types'
 import { parseModelRef } from '../core/types'
 import type { Services } from './services'
 import type { PtyHost } from './ptyHost'
+import type { Projects } from './projects'
 import { accountEnv, type CliType } from '../core/node/cli'
 import { shellQuote } from '../core/explorer/open'
 
@@ -164,9 +166,10 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const { isolate, ...rest } = input
     // 작업 전용 git 워크트리: 원본 폴더는 그대로 두고 새 브랜치에서 일한다
     if (isolate && input.workdir) {
-      const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root: join(s.dataDir, 'worktrees'), id: crypto.randomUUID(), title: input.title || input.goal })
+      const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root: join(s.dataDir, 'worktrees'), id: crypto.randomUUID(), title: input.title || input.goal, baseRef: await s.projects?.baseRefFor(input.workdir) })
       return engine.createTask({ ...rest, workdir, worktree: info })
     }
+    if (input.workdir) void s.projects?.touch(input.workdir)
     return engine.createTask(rest)
   })
   ipcMain.handle('tasks:repoInfo', (_e, dir: string) => repoInfo(String(dir ?? '')))
@@ -178,6 +181,29 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const repo = t.workdir ? await repoInfo(t.workdir) : undefined
     return repo ? { dir: repo.root, base: 'HEAD', task: t } : { task: t }
   }
+  /** 파일 보기·편집: 워크트리(또는 작업 폴더) 안에서만 */
+  const fileRoot = (id: string) => {
+    const t = store.getTask(String(id))
+    if (!t) throw new Error('작업이 없습니다.')
+    const dir = t.worktree && !t.worktree.removedAt ? t.worktree.path : t.workdir
+    if (!dir) throw new Error('작업 폴더가 없습니다.')
+    return { t, dir }
+  }
+  ipcMain.handle('tasks:files', async (_e, id: string, query: string) => {
+    const { dir } = fileRoot(id)
+    const all = await listFiles(dir)
+    return { total: all.length, files: filterFiles(all, String(query ?? '')) }
+  })
+  ipcMain.handle('tasks:readFile', (_e, id: string, rel: string) => {
+    const r = readText(fileRoot(id).dir, String(rel))
+    return { ...r, content: r.content }
+  })
+  ipcMain.handle('tasks:writeFile', (_e, id: string, rel: string, content: string) => {
+    const { t, dir } = fileRoot(id)
+    if (engine.isRunning(t.id)) throw new Error('실행 중에는 저장할 수 없습니다 (에이전트가 같은 파일을 고칠 수 있음).')
+    writeText(dir, String(rel), String(content ?? ''))
+    broadcast('engine:event', { type: 'task', task: store.updateTask(t.id, {}) })
+  })
   ipcMain.handle('tasks:changes', async (_e, id: string) => {
     const d = await diffTarget(String(id))
     if (!d.dir) return { git: false, files: [] }
@@ -359,7 +385,7 @@ export function registerTermIpc(t: PtyHost, s: Services, host: EngineHost): void
   ipcMain.handle('term:worktreeAgent', async (_e, o: { repoDir: string; title: string; providerId: string }) => {
     const a = agentLaunch(s, String(o?.providerId))
     const title = String(o?.title ?? '').trim() || `${a.label} 작업`
-    const { info, workdir } = await createTaskWorktree({ workdir: String(o?.repoDir ?? ''), root: join(s.dataDir, 'worktrees'), id: crypto.randomUUID(), title })
+    const { info, workdir } = await createTaskWorktree({ workdir: String(o?.repoDir ?? ''), root: join(s.dataDir, 'worktrees'), id: crypto.randomUUID(), title, baseRef: await s.projects?.baseRefFor(String(o?.repoDir ?? '')) })
     const task = host.engine.createTask({ title, goal: title, workdir, worktree: info, config: { flow: 'relay', roles: { worker: { chain: [`${o.providerId}:default`] } } } })
     t.open({ cwd: workdir, command: a.command, env: a.env, title: `${a.label} · ${title}`.slice(0, 60) })
     return task
@@ -391,7 +417,7 @@ export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
     if (!input.workdir || !(await repoInfo(input.workdir))) throw new Error('오케스트레이션에는 git 저장소 작업 폴더가 필요합니다.')
     const title = String(input.title ?? '').trim() || goal.split('\n')[0].slice(0, 60)
     // 통합 브랜치: 하위 작업들이 여기로 합쳐지고, 마지막에 사람이 원본에 합친다
-    const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root, id: crypto.randomUUID(), title: `orch ${title}` })
+    const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root, id: crypto.randomUUID(), title: `orch ${title}`, baseRef: await s.projects?.baseRefFor(input.workdir) })
     const t = engine.createTask({
       title,
       goal,
@@ -412,6 +438,7 @@ export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
     return o.resolve(String(id), String(key), action)
   })
   ipcMain.handle('orch:stop', (_e, id: string) => o.stop(String(id)))
+  ipcMain.handle('orch:answer', (_e, id: string, key: string, text: string) => o.answer(String(id), String(key), String(text ?? '')))
   ipcMain.handle('orch:resume', (_e, id: string) => {
     const t = store.getTask(String(id))
     if (!t?.orch || t.orch.phase !== 'stopped') return
@@ -419,4 +446,21 @@ export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
     return o.schedule(t.id)
   })
   return o
+}
+
+// ---------- 프로젝트 · 워크트리 정리 ----------
+export function registerProjectIpc(p: Projects): void {
+  ipcMain.handle('projects:list', () => p.details())
+  ipcMain.handle('projects:add', async (_e, dir: string) => {
+    const r = await p.touch(String(dir ?? ''))
+    if (!r) throw new Error('git 저장소(메인 작업 트리)가 아닙니다.')
+    return p.details()
+  })
+  ipcMain.handle('projects:update', (_e, path: string, patch: { name?: string; baseRef?: string; hidden?: boolean }) => p.update(String(path), patch ?? {}))
+  ipcMain.handle('projects:remove', (_e, path: string) => p.remove(String(path)))
+  ipcMain.handle('projects:refs', (_e, path: string) => listRefs(String(path)))
+  ipcMain.handle('cleanup:rule', () => p.rule())
+  ipcMain.handle('cleanup:setRule', (_e, patch: { olderThanDays?: number; auto?: boolean }) => p.setRule(patch ?? {}))
+  ipcMain.handle('cleanup:preview', () => p.preview())
+  ipcMain.handle('cleanup:run', () => p.run())
 }

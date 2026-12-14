@@ -7,7 +7,7 @@ function FlowIcon({ id }: { id: string }) {
 import { useEffect, useMemo, useState } from 'react'
 import type { FlowType, RoleName, TaskConfig } from '@core/types'
 import { DEFAULT_ROLE_PROMPTS } from '@core/prompts'
-import { api, orch, tasks, type ProviderStatus } from '../api'
+import { api, orch, projects, tasks, type ProjectRow, type ProviderStatus } from '../api'
 import { ChainEditor } from '../components/ChainEditor'
 import { ModelSelect } from '../components/ModelSelect'
 
@@ -28,7 +28,7 @@ const FLOWS: { id: UiFlow; name: string; desc: string }[] = [
 
 const ROLE_LABEL: Record<RoleName, string> = { worker: 'Worker', reviewer: 'Reviewer', tester: 'Tester (선택)', judge: 'Judge' }
 
-export function NewTaskView({ providers, defaultChain, onCreated }: { providers: ProviderStatus[]; defaultChain: string[]; onCreated: (id: string) => void }) {
+export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir }: { providers: ProviderStatus[]; defaultChain: string[]; onCreated: (id: string) => void; initialWorkdir?: string }) {
   const [goal, setGoal] = useState('')
   const [title, setTitle] = useState('')
   const [flow, setFlow] = useState<UiFlow>('relay')
@@ -39,7 +39,11 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
   const [showPrompts, setShowPrompts] = useState(false)
   const [panelModels, setPanelModels] = useState<string[]>(['', ''])
   const [maxRounds, setMaxRounds] = useState(3)
-  const [workdir, setWorkdir] = useState('')
+  const [workdir, setWorkdir] = useState(initialWorkdir ?? '')
+  const [projList, setProjList] = useState<ProjectRow[]>([])
+  useEffect(() => {
+    void projects.list().then((l) => setProjList(l.filter((p) => !p.hidden && !p.missing))).catch(() => undefined)
+  }, [])
   const [verifyCommand, setVerifyCommand] = useState('npm test')
   const [startNow, setStartNow] = useState(true)
   const [validation, setValidation] = useState<{ errors: string[]; warnings: string[] }>({ errors: [], warnings: [] })
@@ -231,6 +235,17 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
           <span className="label"><span className="num">04</span>작업 폴더 {flow === 'tester' ? '· 검증 명령' : flow === 'orchestrate' ? '(git 저장소 필수)' : '(선택)'}</span>
           <div className="row">
             <input placeholder="작업 폴더 — CLI 에이전트의 cwd, git diff 인계, 검증 명령 실행 위치" value={workdir} onChange={(e) => setWorkdir(e.target.value)} />
+            {projList.length > 0 && (
+              <select value="" title="최근 프로젝트" onChange={(e) => e.target.value && setWorkdir(e.target.value)} style={{ maxWidth: 200 }}>
+                <option value="">프로젝트…</option>
+                {projList.map((p) => (
+                  <option key={p.path} value={p.path}>
+                    {p.name}
+                    {p.baseRef ? ` (기준 ${p.baseRef})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
             <button className="btn" onClick={async () => setWorkdir((await api.pickFolder()) ?? workdir)}>
               폴더 선택…
             </button>
@@ -243,7 +258,7 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
               <input type="checkbox" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} />
               <GitBranch className="ico" />
               <span>
-                <strong>작업 전용 git 워크트리에서 실행</strong> (추천) — <span className="mono">{repo.branch || 'HEAD'}</span>의 현재 커밋에서 새 브랜치를 만들어 그 안에서 일합니다. 원본 폴더는 그대로이고, 바뀐 내용은 작업 화면의 <em>변경 사항</em>에서 봅니다.
+                <strong>작업 전용 git 워크트리에서 실행</strong> (추천) — <span className="mono">{projList.find((p) => p.path === repo.root)?.baseRef || repo.branch || 'HEAD'}</span>의 현재 커밋에서 새 브랜치를 만들어 그 안에서 일합니다. 원본 폴더는 그대로이고, 바뀐 내용은 작업 화면의 <em>변경 사항</em>에서 봅니다.
                 {isolate && repo.dirty > 0 && <span className="warn-text"> 원본에 커밋 안 된 변경 {repo.dirty}개는 워크트리로 따라가지 않습니다.</span>}
               </span>
             </label>

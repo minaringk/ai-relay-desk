@@ -53,10 +53,19 @@ export function branchSlug(title: string): string {
  * 작업 전용 워크트리 만들기: <root>/<저장소이름>-<id8>, 브랜치 relay/<slug>-<id6>.
  * 기준은 원본 저장소의 현재 커밋(HEAD). 원본의 커밋 안 된 변경은 따라오지 않는다.
  */
-export async function createTaskWorktree(opts: { workdir: string; root: string; id: string; title: string }): Promise<{ info: WorktreeInfo; workdir: string }> {
+export async function createTaskWorktree(opts: { workdir: string; root: string; id: string; title: string; baseRef?: string }): Promise<{ info: WorktreeInfo; workdir: string }> {
   const repo = await repoInfo(opts.workdir)
   if (!repo) throw new Error('git 저장소가 아니어서 워크트리를 만들 수 없습니다.')
   if (!repo.head) throw new Error('커밋이 하나도 없는 저장소라 워크트리를 만들 수 없습니다. 먼저 커밋해 주세요.')
+  // 프로젝트에 기준(브랜치·태그·origin/main 등)을 정해 두었으면 그 커밋에서 시작
+  if (opts.baseRef?.trim()) {
+    const ref = opts.baseRef.trim()
+    if (ref.startsWith('-')) throw new Error('잘못된 기준 이름')
+    const r = await git(repo.root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+    if (!r.ok) throw new Error(`기준 '${ref}'을(를) 찾을 수 없습니다. 프로젝트 설정에서 기준을 확인하세요.`)
+    repo.head = r.out.trim()
+    repo.branch = ref
+  }
   const short = opts.id.replace(/[^a-zA-Z0-9]/g, '')
   const path = join(opts.root, `${basename(repo.root).replace(/[^\w.-]/g, '_')}-${short.slice(0, 8)}`)
   const branch = `relay/${branchSlug(opts.title)}-${short.slice(0, 6)}`
@@ -237,4 +246,17 @@ export async function mergeIntoTarget(info: WorktreeInfo, opts: { squash?: boole
 export async function pushBranch(info: WorktreeInfo): Promise<void> {
   const r = await git(info.path, ['push', '-u', 'origin', info.branch], 180_000)
   if (!r.ok) throw new Error(`푸시 실패: ${(r.err || r.out).trim().slice(-400)}`)
+}
+
+/** 저장소의 브랜치·원격 브랜치·태그 이름 (기준 고르기용) */
+export async function listRefs(dir: string): Promise<string[]> {
+  const r = await git(dir, ['for-each-ref', '--format=%(refname:short)', '--sort=-committerdate', 'refs/heads', 'refs/remotes', 'refs/tags'])
+  return r.out.split('\n').filter((x) => x && !x.endsWith('/HEAD')).slice(0, 200)
+}
+
+/** 커밋 안 된 변경 수 (폴더가 없으면 undefined) */
+export async function dirtyCount(dir: string): Promise<number | undefined> {
+  if (!existsSync(dir)) return undefined
+  const r = await git(dir, ['status', '--porcelain'])
+  return r.ok ? r.out.split('\n').filter(Boolean).length : undefined
 }

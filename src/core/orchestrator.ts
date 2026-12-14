@@ -101,7 +101,7 @@ export function findCycle(subtasks: Pick<OrchSubtask, 'key' | 'dependsOn'>[]): s
   return undefined
 }
 
-export function childPrompt(parent: Task, s: OrchSubtask): string {
+export function childPrompt(parent: Task, s: OrchSubtask, depResults: { title: string; summary: string }[] = []): string {
   const others = (parent.orch?.subtasks ?? []).filter((x) => x.key !== s.key).map((x) => `- ${x.title}`)
   return [
     `큰 목표 중 하위 작업 하나를 맡았다. 이 하위 작업만 끝내라.`,
@@ -110,8 +110,11 @@ export function childPrompt(parent: Task, s: OrchSubtask): string {
     '',
     `# 네 하위 작업: ${s.title}\n${s.instructions}`,
     others.length ? `\n# 다른 하위 작업 (다른 작업자가 다른 브랜치에서 동시에 진행 — 이 범위는 건드리지 마라)\n${others.join('\n')}` : '',
+    // 먼저 끝나 이미 합쳐진 작업들의 결과 요약 (이 작업은 그 결과 위에서 시작한다)
+    depResults.length ? `\n# 먼저 끝난 작업의 결과 (이미 이 브랜치에 들어와 있음)\n${depResults.map((d) => `## ${d.title}\n${d.summary}`).join('\n\n')}` : '',
     '',
-    '끝나면 무엇을 바꿨는지와 확인한 방법을 짧게 정리해라. 커밋은 하지 않아도 된다(앱이 커밋해서 합친다).'
+    '끝나면 무엇을 바꿨는지와 확인한 방법을 짧게 정리해라. 커밋은 하지 않아도 된다(앱이 커밋해서 합친다).',
+    '사람만 정할 수 있는 결정이 없어 진행할 수 없으면, 추측하지 말고 답 마지막 줄에 `QUESTION: <질문>`을 적고 멈춰라. 답을 받으면 이어서 한다.'
   ].join('\n')
 }
 
@@ -213,8 +216,12 @@ export class Orchestrator {
       })
       this.setSub(id, key, { status: 'running', taskId: child.id, note: undefined })
       // 실행은 기다리지 않는다 (병렬). 끝나면 onChildFinished
+      const depResults = s.dependsOn
+        .map((k) => parent.orch.subtasks.find((x) => x.key === k))
+        .filter((x): x is OrchSubtask => !!x?.taskId && x.status === 'merged')
+        .map((x) => ({ title: x.title, summary: (this.d.lastAssistantText(x.taskId!) ?? '').slice(0, 1500) }))
       void this.d.engine
-        .send(child.id, childPrompt(this.get(id), s))
+        .send(child.id, childPrompt(this.get(id), s, depResults))
         .catch(() => undefined)
         .then(() => this.onChildFinished(id, key))
     } catch (e) {
@@ -232,6 +239,11 @@ export class Orchestrator {
       if (!child?.worktree) return
       if (child.status !== 'done') {
         this.setSub(id, key, { status: 'failed', note: child.status === 'stopped' ? '중지됨' : '실행 중 오류 (작업을 열어 확인)' })
+        return
+      }
+      // 작업자가 사람에게 질문을 남김 → 답을 기다린다 (합치지 않음)
+      if (child.question) {
+        this.setSub(id, key, { status: 'asking', note: child.question.text })
         return
       }
       this.setSub(id, key, { status: 'merging' })
@@ -253,6 +265,25 @@ export class Orchestrator {
     }).then(() => this.schedule(id))
   }
 
+  /** 질문에 답하기: 답을 하위 작업에 보내고 이어서 진행 (끝나면 다시 합치기 단계로) */
+  answer(id: string, key: string, text: string): Promise<void> {
+    return this.lock(id, async () => {
+      const t = this.get(id)
+      const s = t.orch.subtasks.find((x) => x.key === key)
+      if (!s?.taskId || s.status !== 'asking') throw new Error('답을 기다리는 하위 작업이 아닙니다.')
+      if (!text.trim()) throw new Error('답을 입력하세요.')
+      this.setSub(id, key, { status: 'running', note: undefined })
+      void this.d.engine
+        .send(s.taskId, text.trim())
+        .catch(() => undefined)
+        .then(() => this.onChildFinished(id, key))
+    }).then(() => this.updatePhaseLocked(id))
+  }
+
+  private updatePhaseLocked(id: string): Promise<void> {
+    return this.lock(id, async () => this.updatePhase(id))
+  }
+
   /** 사람의 결정: 다시(통합 브랜치 최신본에서 새로) / 건너뛰기 / 직접 해결함(통합 워크트리에서 합치고 커밋했음) */
   resolve(id: string, key: string, action: 'retry' | 'skip' | 'resolved'): Promise<void> {
     return this.lock(id, async () => {
@@ -260,6 +291,7 @@ export class Orchestrator {
       const s = t.orch.subtasks.find((x) => x.key === key)
       if (!s) throw new Error('하위 작업이 없습니다.')
       if (s.status === 'running' || s.status === 'merging') throw new Error('실행 중인 하위 작업입니다.')
+      if (s.status === 'asking' && action === 'resolved') throw new Error('질문에는 답을 보내세요.')
       const child = s.taskId ? this.d.engine.getTask(s.taskId) : undefined
       if (action === 'skip') this.setSub(id, key, { status: 'skipped', note: '사람이 건너뜀' })
       else if (action === 'resolved') this.setSub(id, key, { status: 'merged', note: '사람이 직접 해결' })
@@ -314,13 +346,13 @@ export class Orchestrator {
     const subs = t.orch.subtasks
     if (t.orch.phase === 'stopped' || t.orch.phase === 'review' || t.orch.phase === 'planning') return
     const active = subs.some((s) => s.status === 'running' || s.status === 'merging')
-    const stuck = subs.find((s) => s.status === 'conflict' || s.status === 'failed')
+    const stuck = subs.find((s) => s.status === 'asking') ?? subs.find((s) => s.status === 'conflict' || s.status === 'failed')
     const finished = subs.every((s) => s.status === 'merged' || s.status === 'skipped')
     let orch: OrchState = t.orch
     if (finished) orch = { ...t.orch, phase: 'done', gate: { kind: 'final', message: '모든 하위 작업이 통합 브랜치에 합쳐졌습니다. 변경 사항을 확인하고 원본에 합치거나 PR을 만드세요.' } }
     else if (stuck) {
       // 다른 작업이 아직 돌고 있으면 계속 진행하고, 사람이 결정할 것만 표시
-      orch = { ...t.orch, phase: active ? 'running' : 'gate', gate: { kind: stuck.status === 'conflict' ? 'conflict' : 'failed', subKey: stuck.key, message: `${stuck.title}: ${stuck.note ?? stuck.status}` } }
+      orch = { ...t.orch, phase: active ? 'running' : 'gate', gate: { kind: stuck.status === 'asking' ? 'question' : stuck.status === 'conflict' ? 'conflict' : 'failed', subKey: stuck.key, message: stuck.status === 'asking' ? `${stuck.title}의 작업자가 묻습니다: ${stuck.note ?? ''}` : `${stuck.title}: ${stuck.note ?? stuck.status}` } }
     } else if (t.orch.gate?.kind !== 'plan') orch = { ...t.orch, phase: 'running', gate: undefined }
     if (JSON.stringify(orch) !== JSON.stringify(t.orch)) this.save(id, orch)
   }

@@ -126,6 +126,30 @@ export interface Settings {
   accentColor?: string
   /** 첫 실행 안내: API 키가 없어 CLI 로그인 프로바이더를 기본 체인으로 제안한 기록 */
   onboarding?: { cliChainSuggested?: string[]; dismissed?: boolean }
+  /** 프로젝트(git 저장소) 목록: 작업에 쓴 저장소가 자동으로 들어온다 */
+  projects?: ProjectConfig[]
+  /** 워크트리 정리 규칙 */
+  cleanup?: CleanupRule
+}
+
+export interface ProjectConfig {
+  /** 저장소 최상위 폴더 */
+  path: string
+  name: string
+  /** 새 워크트리의 기준 (브랜치·태그·origin/main 등). 없으면 그때의 HEAD */
+  baseRef?: string
+  hidden?: boolean
+  lastUsed: number
+}
+
+export interface CleanupRule {
+  /** 마지막 변경 후 며칠 지난 워크트리를 정리할지 */
+  olderThanDays: number
+  /** 앱을 켤 때·하루에 한 번 자동 정리 */
+  auto: boolean
+  lastRun?: number
+  /** 최근 정리 기록 */
+  log?: { at: number; task: string; branch: string; action: string }[]
 }
 
 /** 모델 참조 "providerId:model" (model에 ':'가 있어도 첫 ':' 기준 분리) */
@@ -200,7 +224,7 @@ export interface DiffFile {
 }
 
 /** 오케스트레이션: 큰 목표를 하위 작업으로 나눠 워크트리별로 병렬 실행하고 통합 브랜치에 합친다 */
-export type SubtaskStatus = 'waiting' | 'running' | 'merging' | 'merged' | 'failed' | 'conflict' | 'skipped'
+export type SubtaskStatus = 'waiting' | 'running' | 'asking' | 'merging' | 'merged' | 'failed' | 'conflict' | 'skipped'
 export interface OrchSubtask {
   key: string
   title: string
@@ -224,7 +248,7 @@ export interface OrchState {
   /** 계획을 읽지 못했을 때 이유 */
   planError?: string
   /** 사람이 결정해야 하는 것 (계획 승인, 충돌, 실패, 최종 확인) */
-  gate?: { kind: 'plan' | 'conflict' | 'failed' | 'final'; subKey?: string; message: string }
+  gate?: { kind: 'plan' | 'conflict' | 'failed' | 'question' | 'final'; subKey?: string; message: string }
 }
 
 export interface Task {
@@ -233,6 +257,8 @@ export interface Task {
   parentId?: string
   /** 오케스트레이션 부모 작업의 상태 */
   orch?: OrchState
+  /** 작업자가 사람에게 남긴 질문 (답을 보내면 지워짐) */
+  question?: { text: string; at: number }
   title: string
   goal: string
   workdir?: string

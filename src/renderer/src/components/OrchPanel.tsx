@@ -1,10 +1,11 @@
-import { Check, CircleDashed, GitMerge, Loader2, Network, Play, Plus, RotateCcw, SkipForward, Square, TriangleAlert, Wrench, X } from 'lucide-react'
+import { Check, CircleDashed, MessageCircleQuestion, Send, GitMerge, Loader2, Network, Play, Plus, RotateCcw, SkipForward, Square, TriangleAlert, Wrench, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { errMsg, orch, tasks, type OrchSubtask, type TaskWithRun } from '../api'
 
 const STATUS: Record<OrchSubtask['status'], { label: string; cls: string }> = {
   waiting: { label: '대기', cls: 'waiting' },
   running: { label: '실행 중', cls: 'running' },
+  asking: { label: '질문', cls: 'ask' },
   merging: { label: '합치는 중', cls: 'running' },
   merged: { label: '합쳐짐', cls: 'merged' },
   failed: { label: '실패', cls: 'bad' },
@@ -137,7 +138,7 @@ export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; 
             return (
               <div key={s.key} className={`orch-sub ${st.cls}`}>
                 <span className="st">
-                  {s.status === 'running' || s.status === 'merging' ? <Loader2 className="ico spin" /> : s.status === 'merged' ? <Check className="ico" /> : s.status === 'waiting' ? <CircleDashed className="ico" /> : s.status === 'skipped' ? <SkipForward className="ico" /> : <TriangleAlert className="ico" />}
+                  {s.status === 'asking' ? <MessageCircleQuestion className="ico" /> : s.status === 'running' || s.status === 'merging' ? <Loader2 className="ico spin" /> : s.status === 'merged' ? <Check className="ico" /> : s.status === 'waiting' ? <CircleDashed className="ico" /> : s.status === 'skipped' ? <SkipForward className="ico" /> : <TriangleAlert className="ico" />}
                 </span>
                 <div className="body">
                   <div className="row" style={{ gap: 6 }}>
@@ -146,7 +147,9 @@ export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; 
                     <span className={`pill ${st.cls}`}>{st.label}</span>
                     {s.dependsOn.length > 0 && <span className="muted small">← {s.dependsOn.join(', ')}</span>}
                   </div>
-                  {s.note && <div className="small muted note">{s.note}</div>}
+                  {s.note && s.status !== 'asking' && <div className="small muted note">{s.note}</div>}
+                  {s.status === 'asking' && <AnswerBox question={s.note ?? ''} onSend={(text) => act(() => orch.answer(task.id, s.key, text))} busy={busy} />}
+                  {s.status === 'running' && s.taskId && <SteerBox taskId={s.taskId} />}
                   {(s.status === 'conflict' || s.status === 'failed') && (
                     <div className="row" style={{ gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
                       <button className="btn small" disabled={busy} title="하위 작업을 지우고 통합 브랜치 최신본에서 새로 실행" onClick={() => act(() => orch.resolve(task.id, s.key, 'retry'))}>
@@ -179,6 +182,50 @@ export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; 
         </div>
       )}
       {err && <div className="errors small">{err}</div>}
+    </div>
+  )
+}
+
+/** 작업자가 남긴 질문에 답하기 */
+function AnswerBox({ question, onSend, busy }: { question: string; onSend: (text: string) => void; busy: boolean }) {
+  const [text, setText] = useState('')
+  return (
+    <div className="ask-box">
+      <div className="q">{question}</div>
+      <div className="row" style={{ gap: 6 }}>
+        <input value={text} placeholder="답을 적으면 작업자가 이어서 합니다" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && text.trim() && onSend(text)} />
+        <button className="btn small primary" disabled={busy || !text.trim()} onClick={() => onSend(text)}>
+          <Send className="ico" /> 답하기
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** 실행 중인 하위 작업에 지시 끼워 넣기 (지금 차례가 끝나면 이어서 전달) */
+function SteerBox({ taskId }: { taskId: string }) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState('')
+  const [sent, setSent] = useState('')
+  if (!open)
+    return (
+      <button className="link-btn small" onClick={() => setOpen(true)}>
+        + 지시 보내기
+      </button>
+    )
+  const send = async () => {
+    if (!text.trim()) return
+    await tasks.send(taskId, text.trim())
+    setSent(text.trim())
+    setText('')
+  }
+  return (
+    <div className="row" style={{ gap: 6, marginTop: 4 }}>
+      <input value={text} placeholder="지금 차례가 끝나면 이어서 전달됩니다" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void send()} />
+      <button className="btn small" disabled={!text.trim()} onClick={() => void send()}>
+        <Send className="ico" />
+      </button>
+      {sent && <span className="muted small">보냄</span>}
     </div>
   )
 }

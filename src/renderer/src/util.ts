@@ -15,8 +15,10 @@ export function modelColor(ref: string | undefined, providers: ProviderStatus[])
   const brand = providers.find((p) => p.id === pid)?.brand ?? 'Mock'
   const base = BRAND_COLORS[brand] ?? '#8a8f98'
   if (brand !== '호환' && brand !== 'Mock') return base
-  let h = 0
-  for (const c of ref) h = (h * 31 + c.charCodeAt(0)) % 360
+  // FNV-1a 해시 → 황금각으로 퍼뜨려 비슷한 이름도 다른 색
+  let x = 2166136261
+  for (const c of ref) x = Math.imul(x ^ c.charCodeAt(0), 16777619)
+  const h = Math.round(((x >>> 0) % 997) * 137.508) % 360
   return `hsl(${h} 50% 40%)`
 }
 

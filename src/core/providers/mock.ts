@@ -35,6 +35,7 @@ export class MockProvider implements Provider {
   readonly label: string
   /** 테스트 검증용: 받은 요청 기록 */
   readonly calls: RunRequest[] = []
+  private reviewCalls = 0
 
   constructor(private opts: MockOptions) {
     this.id = opts.id
@@ -73,7 +74,10 @@ export class MockProvider implements Provider {
     const last = [...req.messages].reverse().find((m) => m.role === 'user')?.content ?? ''
     const sys = req.system ?? ''
     // 역할별 그럴듯한 기본 응답 (앱 데모용)
-    if (/REVIEWER/.test(sys)) return { text: call % 2 === 0 ? 'VERDICT: PASS\n문제 없음 (mock 리뷰)' : 'VERDICT: FAIL\n- 예외 처리 보강 필요 (mock 리뷰)' }
+    if (/REVIEWER/.test(sys) && last.includes('<worker_output>')) {
+      // 리뷰는 FAIL → PASS 순으로 번갈아
+      return { text: ++this.reviewCalls % 2 === 0 ? 'VERDICT: PASS\n문제 없음 (mock 리뷰)' : 'VERDICT: FAIL\n- 예외 처리 보강 필요 (mock 리뷰)' }
+    }
     if (/JUDGE/.test(sys)) return { text: `종합 답변 (mock judge)\n근거: [1] 응답 1의 핵심을 채택.` }
     // 엔진이 보낸 메시지라면 "# 지금 할 일" 부분만 요약
     const task = last.includes('# 지금 할 일') ? last.slice(last.lastIndexOf('# 지금 할 일') + '# 지금 할 일'.length) : last

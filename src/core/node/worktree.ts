@@ -156,6 +156,7 @@ export interface SourceStatus {
 
 /** 워크트리 브랜치의 소스 관리 상태 */
 export async function sourceStatus(info: WorktreeInfo): Promise<SourceStatus> {
+  const branchHead = (await git(info.path, ['rev-parse', 'HEAD'])).out.trim()
   const [st, log, target, tdirty, remote] = await Promise.all([
     git(info.path, ['status', '--porcelain']),
     git(info.path, ['log', '--format=%h%x09%s', `${info.baseCommit}..HEAD`]),
@@ -171,7 +172,8 @@ export async function sourceStatus(info: WorktreeInfo): Promise<SourceStatus> {
       return { hash, subject: rest.join('\t') }
     })
   const targetBranch = target.ok ? target.out.trim() : ''
-  const merged = commits.length > 0 && (await git(info.repo, ['merge-base', '--is-ancestor', info.branch, 'HEAD'])).ok
+  // squash로 합친 경우는 이력상 조상이 아니므로, 합칠 때의 브랜치 끝과 지금이 같으면 합쳐진 것으로 본다
+  const merged = commits.length > 0 && ((!!info.mergedBranchHead && info.mergedBranchHead === branchHead) || (await git(info.repo, ['merge-base', '--is-ancestor', info.branch, 'HEAD'])).ok)
   return {
     uncommitted: st.out.split('\n').filter(Boolean).length,
     commits,
@@ -205,7 +207,7 @@ export async function commitAll(dir: string, message: string): Promise<string> {
  * - 충돌이 나면 합치기를 취소(merge --abort)하고 충돌 파일을 알려 준다 → 원본은 원래대로
  * squash면 하나의 커밋으로 합친다.
  */
-export async function mergeIntoTarget(info: WorktreeInfo, opts: { squash?: boolean; message?: string } = {}): Promise<{ ok: true; head: string } | { ok: false; conflicts: string[]; message: string }> {
+export async function mergeIntoTarget(info: WorktreeInfo, opts: { squash?: boolean; message?: string } = {}): Promise<{ ok: true; head: string; branchHead: string } | { ok: false; conflicts: string[]; message: string }> {
   const st = await sourceStatus(info)
   if (st.uncommitted) return { ok: false, conflicts: [], message: `워크트리에 커밋 안 된 변경이 ${st.uncommitted}개 있습니다. 먼저 커밋하세요.` }
   if (!st.commits.length) return { ok: false, conflicts: [], message: '합칠 커밋이 없습니다.' }
@@ -220,13 +222,15 @@ export async function mergeIntoTarget(info: WorktreeInfo, opts: { squash?: boole
     return { ok: false, conflicts, message: conflicts.length ? `충돌이 나서 합치기를 취소했습니다 (원본은 그대로): ${conflicts.slice(0, 8).join(', ')}` : `합치기 실패: ${(r.err || r.out).trim().slice(0, 300)}` }
   }
   if (opts.squash) {
+    // 이미 같은 내용이 들어가 있으면 squash로 바뀌는 게 없다
+    if ((await git(info.repo, ['diff', '--cached', '--quiet'])).ok) return { ok: false, conflicts: [], message: '이미 합쳐진 내용이라 바뀌는 것이 없습니다.' }
     const c = await git(info.repo, ['commit', '-m', msg])
     if (!c.ok) {
       await git(info.repo, ['reset', '--merge'])
       return { ok: false, conflicts: [], message: `squash 커밋 실패: ${(c.err || c.out).trim().slice(0, 300)}` }
     }
   }
-  return { ok: true, head: (await git(info.repo, ['rev-parse', '--short', 'HEAD'])).out.trim() }
+  return { ok: true, head: (await git(info.repo, ['rev-parse', '--short', 'HEAD'])).out.trim(), branchHead: (await git(info.path, ['rev-parse', 'HEAD'])).out.trim() }
 }
 
 /** origin에 브랜치 푸시 (사용자가 버튼을 눌렀을 때만 — 외부로 나가는 유일한 git 동작) */

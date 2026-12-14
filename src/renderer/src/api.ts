@@ -228,5 +228,9 @@ export const term = {
   write: (id: string, data: string) => call<void>('term:write', id, data),
   resize: (id: string, cols: number, rows: number) => call<void>('term:resize', id, cols, rows),
   rename: (id: string, title: string) => call<void>('term:rename', id, title),
-  close: (id: string) => call<void>('term:close', id)
+  close: (id: string) => call<void>('term:close', id),
+  /** CLI 에이전트를 대화형으로 (폴더 또는 작업의 워크트리에서) */
+  launchAgent: (o: { providerId: string; cwd?: string; taskId?: string }) => call<TermInfo>('term:launchAgent', o),
+  /** 저장소에서 새 워크트리(작업 목록에도 추가)를 만들고 그 안에서 에이전트 실행 */
+  worktreeAgent: (o: { repoDir: string; title: string; providerId: string }) => call<Task>('term:worktreeAgent', o)
 }

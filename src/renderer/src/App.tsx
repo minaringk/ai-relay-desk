@@ -151,6 +151,8 @@ export function App() {
         {view.name === 'usage' && <UsageView providers={providers} />}
         {view.name === 'terminal' && (
           <TerminalView
+            providers={providers}
+            onTaskCreated={() => void refreshTasks()}
             selected={view.id}
             onSelect={(id) => {
               lastTerm.current = id

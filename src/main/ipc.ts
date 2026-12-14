@@ -17,6 +17,8 @@ import type { ExplorerQuery, ExplorerSource } from '../core/explorer/types'
 import { parseModelRef } from '../core/types'
 import type { Services } from './services'
 import type { PtyHost } from './ptyHost'
+import { accountEnv, type CliType } from '../core/node/cli'
+import { shellQuote } from '../core/explorer/open'
 
 function broadcast(channel: string, payload: unknown): void {
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload)
@@ -210,7 +212,7 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const t = liveWorktree(id)
     if (engine.isRunning(t.id)) throw new Error('실행 중에는 합칠 수 없습니다.')
     const r = await mergeIntoTarget(t.worktree, { squash: !!opts?.squash, message: opts?.message })
-    if (r.ok) saveWorktree(t.id, { mergedAt: Date.now(), mergedHead: r.head })
+    if (r.ok) saveWorktree(t.id, { mergedAt: Date.now(), mergedHead: r.head, mergedBranchHead: r.branchHead })
     return r
   })
   ipcMain.handle('tasks:pushPr', async (_e, id: string, opts: { title: string; body?: string; draft?: boolean }) => {
@@ -332,7 +334,32 @@ export function registerDebugIpc(s: Services): void {
 }
 
 // ---------- Relay 안 터미널 ----------
-export function registerTermIpc(t: PtyHost): void {
+/** CLI 에이전트를 대화형으로 띄울 명령·환경 (계정별 설정 폴더 포함). 실행 파일 경로는 감지된 것만 */
+function agentLaunch(s: Services, providerId: string): { command: string; env: Record<string, string>; label: string } {
+  const cfg = s.config(providerId)
+  if (!cfg || !cfg.type.startsWith('cli-')) throw new Error('CLI 에이전트가 아닙니다.')
+  const path = s.cliStatus[cfg.id]?.path
+  if (!path) throw new Error(`${cfg.label}가 설치되어 있지 않습니다.`)
+  return { command: shellQuote(path), env: accountEnv(cfg.type as CliType, cfg.configDir) as Record<string, string>, label: cfg.label.replace(/\s*\(.*\)$/, '').replace(/\s+CLI$/, '') }
+}
+
+export function registerTermIpc(t: PtyHost, s: Services, host: EngineHost): void {
+  /** 에이전트 바로 띄우기: 폴더(또는 작업의 워크트리)에서 claude·codex 등을 대화형으로 */
+  ipcMain.handle('term:launchAgent', (_e, o: { providerId: string; cwd?: string; taskId?: string }) => {
+    const a = agentLaunch(s, String(o?.providerId))
+    const task = o?.taskId ? host.store.getTask(String(o.taskId)) : undefined
+    const cwd = task ? task.workdir : o?.cwd
+    return t.open({ cwd, command: a.command, env: a.env, title: `${a.label}${task ? ` · ${task.title}` : ''}`.slice(0, 60) })
+  })
+  /** 새 워크트리 + 에이전트: 저장소에서 작업 전용 워크트리를 만들고(작업 목록에도 추가) 그 안에서 에이전트 실행 */
+  ipcMain.handle('term:worktreeAgent', async (_e, o: { repoDir: string; title: string; providerId: string }) => {
+    const a = agentLaunch(s, String(o?.providerId))
+    const title = String(o?.title ?? '').trim() || `${a.label} 작업`
+    const { info, workdir } = await createTaskWorktree({ workdir: String(o?.repoDir ?? ''), root: join(s.dataDir, 'worktrees'), id: crypto.randomUUID(), title })
+    const task = host.engine.createTask({ title, goal: title, workdir, worktree: info, config: { flow: 'relay', roles: { worker: { chain: [`${o.providerId}:default`] } } } })
+    t.open({ cwd: workdir, command: a.command, env: a.env, title: `${a.label} · ${title}`.slice(0, 60) })
+    return task
+  })
   ipcMain.handle('term:list', () => t.list())
   ipcMain.handle('term:create', (_e, o: { cwd?: string; command?: string; title?: string; cols?: number; rows?: number }) => t.create({ cwd: o?.cwd, title: o?.title, cols: o?.cols, rows: o?.rows }))
   ipcMain.handle('term:buffer', (_e, id: string) => t.buffer(String(id)))

@@ -247,7 +247,7 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
             )}
           </header>
           {panel === 'changes' && task.workdir ? (
-            <ChangesPanel task={task} onCount={setChangeCount} />
+            <ChangesPanel task={task} providers={providers} onCount={setChangeCount} />
           ) : editLedger === null ? (
             <div className="ledger-body">
               {task.workdir && <div className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }}><Folder className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {task.workdir}</div>}

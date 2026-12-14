@@ -184,6 +184,8 @@ export interface WorktreeInfo {
   /** 원본 브랜치에 합친 시각·결과 커밋 */
   mergedAt?: number
   mergedHead?: string
+  /** 합칠 때의 브랜치 끝 커밋 (squash로 합쳐도 '합쳐짐'을 알 수 있게) */
+  mergedBranchHead?: string
   /** 만든 PR 주소 */
   prUrl?: string
 }

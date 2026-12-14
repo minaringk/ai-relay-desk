@@ -112,7 +112,12 @@ describe('소스 관리: 커밋 → 원본에 합치기', () => {
     writeFileSync(join(a.path, 'x2.txt'), '2\n')
     await commitAll(a.path, 'c2')
     const before = Number(g(repo, 'rev-list', '--count', 'HEAD').trim())
-    expect((await mergeIntoTarget(a, { squash: true, message: 'squash s' })).ok).toBe(true)
+    const sq = await mergeIntoTarget(a, { squash: true, message: 'squash s' })
+    expect(sq.ok).toBe(true)
+    // squash는 이력상 조상이 아니어도, 합칠 때의 브랜치 끝을 기억하면 합쳐짐으로 본다
+    expect((await sourceStatus(a)).merged).toBe(false)
+    expect((await sourceStatus({ ...a, mergedBranchHead: sq.ok ? sq.branchHead : '' })).merged).toBe(true)
+    expect(await mergeIntoTarget(a, { squash: true })).toMatchObject({ ok: false, message: expect.stringContaining('이미 합쳐진') })
     expect(Number(g(repo, 'rev-list', '--count', 'HEAD').trim())).toBe(before + 1)
 
     // 충돌: 원본과 워크트리가 같은 줄을 다르게 고침

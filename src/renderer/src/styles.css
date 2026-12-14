@@ -522,3 +522,20 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 5
 .link-btn { background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; font: inherit; margin-top: 3px; }
 .link-btn:hover { color: var(--text); text-decoration: underline; }
 .task-item .dot.ask, .board-row .dot.ask { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 30%, transparent); }
+
+/* 프로젝트 */
+.proj-list { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 24px; }
+.proj { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; background: var(--bg-elev); }
+.proj.hidden { opacity: .55; }
+.proj .ico { width: 14px; height: 14px; }
+.proj .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj select { max-width: 280px; }
+.cleanup { border-top: 1px solid var(--border); padding-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.cleanup .ico { width: 13px; height: 13px; }
+.cleanup-plan { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 6px; }
+.cp-row { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--border); }
+.cp-row:first-child { border-top: 0; }
+.cp-row .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-row.skip { opacity: .6; }
+.cp-row.remove .act { color: var(--warn); }
+.cp-row[class*='branch'] .act { color: var(--danger); }

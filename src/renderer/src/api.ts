@@ -247,3 +247,22 @@ export const orch = {
   answer: (id: string, key: string, text: string) => call<void>('orch:answer', id, key, text),
   resume: (id: string) => call<void>('orch:resume', id)
 }
+
+// ---------- 프로젝트 · 워크트리 정리 ----------
+import type { CleanupRule, ProjectConfig } from '@core/types'
+import type { CleanupCandidate } from '@core/cleanup'
+export type ProjectRow = ProjectConfig & { branch?: string; missing: boolean; worktrees: number; tasks: number }
+export type { CleanupCandidate, CleanupRule, ProjectConfig }
+export const projects = {
+  list: () => call<ProjectRow[]>('projects:list'),
+  add: (dir: string) => call<ProjectRow[]>('projects:add', dir),
+  update: (path: string, patch: { name?: string; baseRef?: string; hidden?: boolean }) => call<ProjectConfig[]>('projects:update', path, patch),
+  remove: (path: string) => call<ProjectConfig[]>('projects:remove', path),
+  refs: (path: string) => call<string[]>('projects:refs', path)
+}
+export const cleanup = {
+  rule: () => call<CleanupRule>('cleanup:rule'),
+  setRule: (patch: { olderThanDays?: number; auto?: boolean }) => call<CleanupRule>('cleanup:setRule', patch),
+  preview: () => call<CleanupCandidate[]>('cleanup:preview'),
+  run: () => call<{ removed: number; skipped: number; errors: string[] }>('cleanup:run')
+}

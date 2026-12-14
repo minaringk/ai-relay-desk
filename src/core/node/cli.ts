@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { classifyError, normalizeError } from '../errors'
+import { parseClaudeRateLimitEvent, type LimitGroup } from '../limits'
 import type { ModelInfo, Provider, ProviderError, ProviderType, RunRequest, RunResult, StreamEvent, Usage } from '../types'
 
 export type CliType = Extract<ProviderType, 'cli-claude' | 'cli-codex' | 'cli-gemini' | 'cli-antigravity'>
@@ -13,6 +14,28 @@ export const CLI_BINARIES: Record<CliType, string> = {
   'cli-codex': 'codex',
   'cli-gemini': 'gemini',
   'cli-antigravity': 'agy'
+}
+
+/**
+ * 계정(로그인)별 설정 폴더를 지정하는 환경 변수. 같은 CLI로 여러 계정을 쓸 때 계정마다 폴더를 나눈다.
+ * agy는 전용 변수가 없어 HOME을 바꾼다 (실험적: 인증이 키체인에 저장되면 계정이 섞일 수 있음).
+ */
+export const CONFIG_DIR_ENV: Record<CliType, string> = {
+  'cli-claude': 'CLAUDE_CONFIG_DIR',
+  'cli-codex': 'CODEX_HOME',
+  'cli-gemini': 'GEMINI_CLI_HOME',
+  'cli-antigravity': 'HOME'
+}
+
+/** 계정 설정 폴더 → 자식 프로세스 환경 변수 */
+export const accountEnv = (type: CliType, configDir?: string): NodeJS.ProcessEnv => (configDir ? { [CONFIG_DIR_ENV[type]]: configDir } : {})
+
+/** 해당 계정으로 로그인하는 터미널 명령 (환경 변수 접두사는 호출 쪽에서 붙임) */
+export const LOGIN_ARGS: Record<CliType, string> = {
+  'cli-claude': 'auth login',
+  'cli-codex': 'login',
+  'cli-gemini': '',
+  'cli-antigravity': 'login'
 }
 
 export interface CliOptions {
@@ -26,6 +49,8 @@ export interface CliOptions {
   extraArgs?: string[]
   env?: NodeJS.ProcessEnv
   timeoutMs?: number
+  /** 실행 중 관찰한 사용 한도 (claude의 rate_limit_event) */
+  onLimits?: (g: LimitGroup) => void
 }
 
 interface ParseState {
@@ -300,7 +325,12 @@ export class CliProvider implements Provider {
         if (!s) return
         if (s.startsWith('{')) {
           try {
-            spec.line(JSON.parse(s), st, onEvent)
+            const obj = JSON.parse(s) as Record<string, unknown>
+            if (obj.type === 'rate_limit_event' && this.opts.onLimits) {
+              const g = parseClaudeRateLimitEvent(obj)
+              if (g) this.opts.onLimits(g)
+            }
+            spec.line(obj, st, onEvent)
             return
           } catch {
             /* JSON이 아니면 원문 텍스트로 */

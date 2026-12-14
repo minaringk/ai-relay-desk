@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, tasks, type EngineEvent, type ProviderStatus, type TaskWithRun } from './api'
+import { BarChart3, FolderSearch, MessageSquare, Plus, Settings2 } from 'lucide-react'
 import { ApprovalModal } from './components/ApprovalModal'
+import { QuotaPanel } from './components/QuotaPanel'
 import { ChatView } from './views/ChatView'
 import { ExplorerView } from './views/ExplorerView'
 import { NewTaskView } from './views/NewTaskView'
@@ -10,7 +12,19 @@ import { UsageView } from './views/UsageView'
 
 type View = { name: 'new' } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' } | { name: 'explorer' }
 
-const STATUS_ICON = { idle: '○', running: '◐', done: '●', error: '⚠', stopped: '■' }
+const FLOW_NAME: Record<string, string> = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester', panel: 'Panel' }
+
+/** 로고: 두 개의 엇갈린 막대 = 바통을 넘겨받는 두 주자 */
+function Mark() {
+  return (
+    <span className="mark" aria-hidden>
+      <svg width="14" height="14" viewBox="0 0 14 14">
+        <rect x="1" y="3" width="7" height="3" rx="1.5" fill="var(--bg)" />
+        <rect x="6" y="8" width="7" height="3" rx="1.5" fill="var(--accent)" />
+      </svg>
+    </span>
+  )
+}
 
 export function App() {
   const [view, setView] = useState<View>({ name: 'new' })
@@ -51,39 +65,43 @@ export function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="drag-region" />
-        <div className="brand">AI Relay Desk</div>
-        <div style={{ padding: '0 8px 8px' }}>
-          <button className="btn primary" style={{ width: '100%' }} onClick={() => nav({ name: 'new' })}>
-            + 새 작업
-          </button>
+        <div className="brand">
+          <Mark />
+          <span className="name">
+            Relay <span>Desk</span>
+          </span>
         </div>
+        <button className="btn primary new-btn" onClick={() => nav({ name: 'new' })}>
+          <Plus className="ico" /> 새 작업
+        </button>
+        <div className="eyebrow side-label">작업</div>
         <div className="sidebar-list">
-          {taskList.length === 0 && <div className="muted small" style={{ padding: '8px 10px' }}>아직 작업이 없습니다.</div>}
+          {taskList.length === 0 && <div className="muted small" style={{ padding: '6px 10px' }}>아직 작업이 없습니다.</div>}
           {taskList.map((t) => (
-            <button key={t.id} className={`task-item ${view.name === 'task' && view.id === t.id ? 'active' : ''}`} onClick={() => nav({ name: 'task', id: t.id })}>
-              <div className="t">
-                {STATUS_ICON[t.status]} {t.title}
-              </div>
+            <button key={t.id} className={`task-item ${view.name === 'task' && view.id === t.id ? 'active' : ''}`} onClick={() => nav({ name: 'task', id: t.id })} title={t.status}>
+              <span className={`dot ${t.status}`} />
+              <div className="t">{t.title}</div>
               <div className="s">
-                {t.config.flow} · {new Date(t.updatedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                {FLOW_NAME[t.config.flow] ?? t.config.flow} · {new Date(t.updatedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
               </div>
             </button>
           ))}
         </div>
         <nav className="sidebar-nav">
           <button className={view.name === 'explorer' ? 'active' : ''} onClick={() => nav({ name: 'explorer' })}>
-            🗂 탐색기
+            <FolderSearch className="ico" /> 탐색기
           </button>
           <button className={view.name === 'chat' ? 'active' : ''} onClick={() => nav({ name: 'chat' })}>
-            💬 빠른 채팅
+            <MessageSquare className="ico" /> 빠른 채팅
           </button>
           <button className={view.name === 'usage' ? 'active' : ''} onClick={() => nav({ name: 'usage' })}>
-            📊 사용량
+            <BarChart3 className="ico" /> 사용량
           </button>
           <button className={view.name === 'settings' ? 'active' : ''} onClick={() => nav({ name: 'settings' })}>
-            ⚙️ 설정
+            <Settings2 className="ico" /> 설정
           </button>
         </nav>
+        <QuotaPanel providers={providers} onOpen={() => nav({ name: 'usage' })} />
       </aside>
       <main className="main">
         <div className="drag-region" />

@@ -265,7 +265,7 @@ export class ExplorerHost {
     else await this.openTerminal(p, '')
   }
 
-  private async openTerminal(cwd: string, command: string): Promise<void> {
+  async openTerminal(cwd: string, command: string): Promise<void> {
     await execText('osascript', ['-e', terminalScript(this.settings().terminalApp, cwd, command)])
   }
 

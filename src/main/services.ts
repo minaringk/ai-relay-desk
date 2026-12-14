@@ -1,10 +1,14 @@
 // 메인 프로세스 서비스 묶음: 설정, 키, 프로바이더 레지스트리
 import { app } from 'electron'
 import { join } from 'node:path'
-import { CLI_BINARIES, CliProvider, splitArgs, type CliType } from '../core/node/cli'
+import { accountEnv, CLI_BINARIES, CliProvider, LOGIN_ARGS, CONFIG_DIR_ENV, splitArgs, type CliType } from '../core/node/cli'
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { expireWindows, parseAgyUsageLimits, type AccountLimits } from '../core/limits'
+import { readCodexLimits } from '../core/node/limits'
+import { JsonFile } from '../core/node/settingsFile'
+import { shellQuote } from '../core/explorer/open'
 import { buildPath, detectBinary, parseAgyUsage, parseClaudeAuthStatus, parseCodexLoginStatus, suggestCliChain, type CliLogin } from '../core/node/detect'
 import { quotaGroupOf } from '../core/quota'
 import { withFaults, type FaultRule } from '../core/providers/faults'
@@ -32,6 +36,15 @@ export interface ProviderStatus {
   cliArgs?: string
   cliLoggedIn?: boolean
   cliLogin?: string
+  /** 추가 계정이면 계정 이름 (기본 프로바이더는 undefined) */
+  account?: string
+  configDir?: string
+}
+
+/** 계정 id 접미사로 쓸 수 있게 정리 (모델 참조 "id:model"에 ':'가 들어가면 안 됨) */
+export function accountSlug(label: string): string {
+  const ascii = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return ascii || 'acct'
 }
 
 export class Services {
@@ -47,17 +60,33 @@ export class Services {
   cliStatus: Record<string, { path?: string; version?: string } & CliLogin> = {}
   /** 테스트용 장애 주입 규칙 (RELAY_REAL=1 / 스모크 모드의 debug IPC로만 설정) */
   faults: FaultRule[] = []
+  /** 계정별 잔여량 (비밀 정보 아님: 사용률·초기화 시각만) */
+  private limitsFile: JsonFile<Record<string, AccountLimits>>
+  private limitsCache: Record<string, AccountLimits>
+  limitsListeners: ((all: AccountLimits[]) => void)[] = []
 
   constructor() {
     this.dataDir = app.getPath('userData')
     this.settings = new SettingsFile(join(this.dataDir, 'settings.json'))
     this.prices = new PricesFile(join(this.dataDir, 'prices.json'))
     this.secrets = new SecretStore(join(this.dataDir, 'secrets.enc.json'))
+    this.limitsFile = new JsonFile(join(this.dataDir, 'limits.json'), () => ({}))
+    this.limitsCache = this.limitsFile.read()
     this.extras = {
       createCli: (cfg) => {
         const path = this.cliStatus[cfg.id]?.path
         if (!path) return undefined
-        return new CliProvider({ id: cfg.id, label: cfg.label, type: cfg.type as CliType, bin: path, models: cfg.models, extraArgs: splitArgs(cfg.cliArgs) })
+        return new CliProvider({
+          id: cfg.id,
+          label: cfg.label,
+          type: cfg.type as CliType,
+          bin: path,
+          models: cfg.models,
+          extraArgs: splitArgs(cfg.cliArgs),
+          env: accountEnv(cfg.type as CliType, cfg.configDir),
+          // claude: 실행할 때마다 스트림에 오는 사용 한도를 잔여량으로 기록
+          onLimits: (g) => this.recordLimits({ providerId: cfg.id, source: 'claude-stream', groups: [g], updatedAt: Date.now() })
+        })
       }
     }
   }
@@ -72,7 +101,7 @@ export class Services {
         .providers.filter((p) => p.type.startsWith('cli-'))
         .map(async (p) => {
           const bin = await detectBinary(CLI_BINARIES[p.type as CliType], process.env.PATH ?? '')
-          out[p.id] = bin.path ? { ...bin, ...(await detectLogin(p.type as CliType, bin.path)) } : bin
+          out[p.id] = bin.path ? { ...bin, ...(await detectLogin(p.type as CliType, bin.path, p.configDir)) } : bin
         })
     )
     this.cliStatus = out
@@ -125,6 +154,115 @@ export class Services {
     return quotaGroupOf(ref, this.config(ref.slice(0, ref.indexOf(':')))?.type)
   }
 
+  // ---------- 여러 계정 ----------
+
+  /** 같은 종류의 계정을 하나 더 추가 (예: Claude Code CLI · 회사). CLI는 계정 전용 설정 폴더를 만든다 */
+  addAccount(baseId: string, label: string): ProviderConfig {
+    const st = this.settings.get()
+    const base = st.providers.find((p) => p.id === baseId)
+    if (!base) throw new Error('프로바이더를 찾을 수 없습니다.')
+    if (base.type === 'mock') throw new Error('Mock에는 계정을 추가할 수 없습니다.')
+    const name = label.trim()
+    if (!name) throw new Error('계정 이름을 입력하세요.')
+    const root = base.id.split('~')[0]
+    let id = `${root}~${accountSlug(name)}`
+    for (let i = 2; st.providers.some((p) => p.id === id); i++) id = `${root}~${accountSlug(name)}-${i}`
+    const baseLabel = DEFAULT_PROVIDERS_LABEL(st.providers, root) ?? base.label
+    const cfg: ProviderConfig = {
+      id,
+      type: base.type,
+      label: `${baseLabel} · ${name}`,
+      enabled: true,
+      account: name,
+      baseUrl: base.baseUrl,
+      models: base.models ? [...base.models] : undefined,
+      cliArgs: base.cliArgs
+    }
+    if (base.type.startsWith('cli-')) {
+      cfg.configDir = join(this.dataDir, 'accounts', id)
+      mkdirSync(cfg.configDir, { recursive: true, mode: 0o700 })
+    }
+    const idx = st.providers.findIndex((p) => p.id === baseId)
+    const providers = [...st.providers]
+    providers.splice(idx + 1, 0, cfg)
+    this.settings.set({ ...st, providers })
+    return cfg
+  }
+
+  /** 추가한 계정 삭제 (기본 프로바이더는 삭제 불가). 키도 지우고 체인에서도 뺀다. 계정 설정 폴더는 남겨 둔다 */
+  removeAccount(id: string): void {
+    const st = this.settings.get()
+    const cfg = st.providers.find((p) => p.id === id)
+    if (!cfg?.account) throw new Error('기본 프로바이더는 삭제할 수 없습니다. 끄기만 할 수 있습니다.')
+    this.secrets.delete(id)
+    delete this.limitsCache[id]
+    this.limitsFile.write(this.limitsCache)
+    this.settings.set({ ...st, providers: st.providers.filter((p) => p.id !== id), defaultChain: st.defaultChain.filter((r) => !r.startsWith(id + ':')) })
+    this.invalidate(id)
+    delete this.cliStatus[id]
+  }
+
+  /** 이 계정으로 로그인하는 셸 명령 (터미널에서 실행). 비밀 정보는 들어가지 않는다 */
+  loginCommand(id: string): string {
+    const cfg = this.config(id)
+    if (!cfg || !cfg.type.startsWith('cli-')) throw new Error('CLI 계정만 터미널 로그인을 지원합니다.')
+    const type = cfg.type as CliType
+    const bin = this.cliStatus[id]?.path ?? CLI_BINARIES[type]
+    const env = cfg.configDir ? `${CONFIG_DIR_ENV[type]}=${shellQuote(cfg.configDir)} ` : ''
+    const args = LOGIN_ARGS[type]
+    return `${env}${shellQuote(bin)}${args ? ' ' + args : ''}`
+  }
+
+  // ---------- 잔여량 ----------
+
+  limits(): AccountLimits[] {
+    const ids = new Set(this.settings.get().providers.filter((p) => p.enabled).map((p) => p.id))
+    return Object.values(this.limitsCache)
+      .filter((l) => ids.has(l.providerId))
+      .map((l) => expireWindows(l))
+  }
+
+  recordLimits(l: AccountLimits): void {
+    const prev = this.limitsCache[l.providerId]
+    if (prev && prev.updatedAt > l.updatedAt && !prev.error) return
+    this.limitsCache[l.providerId] = l
+    this.limitsFile.write(this.limitsCache)
+    const all = this.limits()
+    for (const fn of this.limitsListeners) fn(all)
+  }
+
+  /** 쿼터를 쓰지 않는 조회만: codex 세션 기록, agy usage. claude는 실행 결과에서 갱신 */
+  async refreshLimits(): Promise<AccountLimits[]> {
+    const cfgs = this.settings.get().providers.filter((p) => p.enabled && this.cliStatus[p.id]?.path)
+    await Promise.all(
+      cfgs.map(async (cfg) => {
+        try {
+          if (cfg.type === 'cli-codex') {
+            const l = readCodexLimits(cfg.id, cfg.configDir ?? join(homedir(), '.codex'))
+            if (l) this.recordLimits(l)
+          } else if (cfg.type === 'cli-antigravity') {
+            const r = await run(this.cliStatus[cfg.id].path!, ['usage', '--json'], accountEnv('cli-antigravity', cfg.configDir))
+            const groups = parseAgyUsageLimits(r.out)
+            if (groups.length) this.recordLimits({ providerId: cfg.id, source: 'agy-usage', groups, updatedAt: Date.now() })
+          }
+        } catch (e) {
+          console.error('[limits]', cfg.id, e)
+        }
+      })
+    )
+    return this.limits()
+  }
+
+  /** claude 계정의 한도를 지금 확인: 아주 짧은 호출(haiku) 한 번 — 구독 사용량을 조금 쓴다 */
+  async probeClaudeLimits(id: string): Promise<AccountLimits | undefined> {
+    const cfg = this.config(id)
+    const p = this.getProvider(id)
+    if (!cfg || cfg.type !== 'cli-claude' || !p) throw new Error('Claude CLI 계정이 아니거나 사용할 수 없습니다.')
+    const r = await p.run({ model: 'haiku', messages: [{ role: 'user', content: 'Reply with exactly: OK' }] }, () => {}, AbortSignal.timeout(90_000))
+    if (r.error && !this.limitsCache[id]) throw new Error(`[${r.error.kind}] ${r.error.message.slice(0, 300)}`)
+    return this.limits().find((l) => l.providerId === id)
+  }
+
   invalidate(id?: string): void {
     if (id) this.cache.delete(id)
     else this.cache.clear()
@@ -155,35 +293,42 @@ export class Services {
         cliVersion: this.cliStatus[cfg.id]?.version,
         cliLoggedIn: this.cliStatus[cfg.id]?.loggedIn,
         cliLogin: this.cliStatus[cfg.id]?.detail,
-        cliArgs: cfg.cliArgs
+        cliArgs: cfg.cliArgs,
+        account: cfg.account,
+        configDir: cfg.configDir
       }
     })
   }
 }
 
-function run(cmd: string, args: string[]): Promise<{ ok: boolean; out: string }> {
+function DEFAULT_PROVIDERS_LABEL(providers: ProviderConfig[], rootId: string): string | undefined {
+  return providers.find((p) => p.id === rootId)?.label.replace(/\s*\(.*\)\s*$/, '')
+}
+
+function run(cmd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<{ ok: boolean; out: string }> {
   // 상태 문구를 stderr로 내는 CLI도 있어서(codex login status) 둘 다 합친다
-  return new Promise((r) => execFile(cmd, args, { timeout: 15_000, env: process.env }, (e, out, err) => r({ ok: !e, out: `${out ?? ''}\n${err ?? ''}` })))
+  return new Promise((r) => execFile(cmd, args, { timeout: 15_000, env: { ...process.env, ...env } }, (e, out, err) => r({ ok: !e, out: `${out ?? ''}\n${err ?? ''}` })))
 }
 
 /** CLI 로그인 상태. 인증 파일 내용은 읽지 않고, CLI의 상태 명령 또는 파일 존재 여부만 본다 */
-async function detectLogin(type: CliType, path: string): Promise<CliLogin> {
+async function detectLogin(type: CliType, path: string, configDir?: string): Promise<CliLogin> {
+  const env = accountEnv(type, configDir)
   switch (type) {
     case 'cli-claude': {
-      const r = await run(path, ['auth', 'status'])
+      const r = await run(path, ['auth', 'status'], env)
       return parseClaudeAuthStatus(r.out)
     }
     case 'cli-codex': {
-      const r = await run(path, ['login', 'status'])
+      const r = await run(path, ['login', 'status'], env)
       return parseCodexLoginStatus(r.out, r.ok)
     }
     case 'cli-gemini':
-      return existsSync(`${homedir()}/.gemini/oauth_creds.json`) || process.env.GEMINI_API_KEY
+      return existsSync(`${configDir ?? homedir()}/.gemini/oauth_creds.json`) || process.env.GEMINI_API_KEY
         ? { detail: '인증 정보 있음 (사용 가능 여부는 연결 테스트로 확인)' }
         : { loggedIn: false, detail: '로그인 정보 없음' }
     case 'cli-antigravity': {
       // `agy usage --json`: 로그인 여부와 모델군별 남은 한도 (쿼터를 쓰지 않는 조회)
-      const r = await run(path, ['usage', '--json'])
+      const r = await run(path, ['usage', '--json'], env)
       const u = parseAgyUsage(r.out.split('\n').find((l) => l.trim().startsWith('{')) ?? '')
       return { loggedIn: u.loggedIn, detail: u.detail }
     }

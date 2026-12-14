@@ -1,3 +1,4 @@
+import { LogIn, Plus, Trash2, UserPlus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { PriceTable } from '@core/pricing'
 import type { ProviderConfig, ProviderType, Settings } from '@core/types'
@@ -56,6 +57,21 @@ export function SettingsView({ providers, refresh }: Props) {
     })
   }
   const removeProvider = (id: string) => save({ ...settings, providers: settings.providers.filter((p) => p.id !== id) })
+  // 계정 추가·삭제는 메인 프로세스가 설정을 바꾸므로 다시 읽어 온다
+  const reload = async () => {
+    setSettings(await api.settings.get())
+    await refresh()
+  }
+  const addAccount = async (baseId: string, label: string) => {
+    await api.providers.addAccount(baseId, label)
+    await reload()
+    setSaved('계정 추가됨')
+  }
+  const removeAccount = async (id: string) => {
+    await api.providers.removeAccount(id)
+    await reload()
+    setSaved('계정 삭제됨')
+  }
 
   const savePrices = async () => {
     try {
@@ -82,6 +98,7 @@ export function SettingsView({ providers, refresh }: Props) {
         <h2>프로바이더</h2>
         <p className="muted small">
           API 키는 macOS Keychain 기반 safeStorage로 암호화되어 저장되며, 화면으로 다시 표시되지 않습니다. CLI 프로바이더는 각 CLI의 로그인(구독)을 그대로 사용합니다.
+          같은 회사의 계정이 여러 개면 카드의 <b>계정 추가</b>로 계정마다 따로 등록하세요. 계정마다 키·로그인·남은 양이 따로 관리되고, 쿼터가 끝나면 다른 계정으로 이어받을 수 있습니다.
         </p>
         <div className="provider-grid">
           {settings.providers.map((cfg) => (
@@ -90,14 +107,21 @@ export function SettingsView({ providers, refresh }: Props) {
               cfg={cfg}
               status={providers.find((p) => p.id === cfg.id)}
               onPatch={(patch) => updateProvider(cfg.id, patch)}
-              onRemove={cfg.type === 'openai-compat' && !['openrouter', 'ollama', 'lmstudio'].includes(cfg.id) ? () => removeProvider(cfg.id) : undefined}
+              onRemove={
+                cfg.account
+                  ? () => removeAccount(cfg.id)
+                  : cfg.type === 'openai-compat' && !['openrouter', 'ollama', 'lmstudio'].includes(cfg.id) && !cfg.id.includes('~')
+                    ? () => removeProvider(cfg.id)
+                    : undefined
+              }
+              onAddAccount={cfg.type !== 'mock' ? (label) => addAccount(cfg.id, label) : undefined}
               refresh={refresh}
             />
           ))}
         </div>
         <div className="row">
           <button className="btn" onClick={addCompat}>
-            + OpenAI 호환 서버 추가 (vLLM 등)
+            <Plus className="ico" /> OpenAI 호환 서버 추가 (vLLM 등)
           </button>
           <button
             className="btn"
@@ -180,15 +204,18 @@ function ProviderCard({
   status,
   onPatch,
   onRemove,
+  onAddAccount,
   refresh
 }: {
   cfg: ProviderConfig
   status?: ProviderStatus
   onPatch: (p: Partial<ProviderConfig>) => void
   onRemove?: () => void
+  onAddAccount?: (label: string) => Promise<void>
   refresh: () => Promise<void>
 }) {
   const [key, setKey] = useState('')
+  const [acctName, setAcctName] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const [modelsText, setModelsText] = useState((cfg.models ?? []).join(', '))
@@ -219,10 +246,11 @@ function ProviderCard({
   }
 
   return (
-    <div className={`card provider ${status?.available ? '' : 'unavailable'}`}>
+    <div className={`card provider ${status?.available ? '' : 'unavailable'} ${cfg.account ? 'account' : ''}`}>
       <div className="row between">
         <div>
-          <strong>{cfg.label}</strong> <span className="tag">{TYPE_LABEL[cfg.type]}</span>
+          <strong>{cfg.label}</strong>
+          {cfg.account && <span className="acct-pill">추가 계정</span>} <span className="tag">{TYPE_LABEL[cfg.type]}</span>
         </div>
         <label className="switch">
           <input type="checkbox" checked={cfg.enabled} onChange={(e) => onPatch({ enabled: e.target.checked })} />
@@ -260,6 +288,12 @@ function ProviderCard({
               {status.cliLogin ? ` · ${status.cliLogin}` : ''}
             </div>
           )}
+          {cfg.configDir && (
+            <div className="muted small mono" style={{ wordBreak: 'break-all' }} title="이 계정 전용 설정·로그인 폴더">
+              계정 폴더: {cfg.configDir}
+            </div>
+          )}
+          {cfg.type === 'cli-antigravity' && cfg.configDir && <div className="small" style={{ color: 'var(--warn)' }}>agy의 추가 계정은 실험적입니다 (HOME을 바꿔 실행).</div>}
           <label className="small">
             추가 인자 (선택{cfg.type === 'cli-gemini' ? ', 예: --skip-trust' : ''})
             <input className="mono" defaultValue={cfg.cliArgs ?? ''} onBlur={(e) => e.target.value !== (cfg.cliArgs ?? '') && onPatch({ cliArgs: e.target.value.trim() })} />
@@ -284,13 +318,55 @@ function ProviderCard({
         <button className="btn" disabled={busy || !status?.available} onClick={test}>
           연결 테스트
         </button>
+        {cfg.type.startsWith('cli-') && cfg.type !== 'cli-gemini' && status?.cliPath && (
+          <button
+            className="btn"
+            title="이 계정의 설정 폴더로 터미널에서 CLI 로그인을 실행합니다"
+            onClick={async () => {
+              try {
+                setMsg(await api.providers.login(cfg.id))
+              } catch (e) {
+                setMsg(String((e as Error).message ?? e))
+              }
+            }}
+          >
+            <LogIn className="ico" /> 로그인
+          </button>
+        )}
+        {onAddAccount && acctName === null && (
+          <button className="btn ghost" onClick={() => setAcctName('')} title="같은 종류의 계정을 하나 더 등록">
+            <UserPlus className="ico" /> 계정 추가
+          </button>
+        )}
         {onRemove && (
-          <button className="btn ghost" onClick={onRemove}>
-            제거
+          <button className="btn ghost" onClick={onRemove} title={cfg.account ? '이 계정 등록을 지웁니다 (저장된 키도 삭제, 계정 폴더는 남김)' : undefined}>
+            <Trash2 className="ico" /> {cfg.account ? '계정 삭제' : '제거'}
           </button>
         )}
         <span className="muted small">{msg}</span>
       </div>
+      {onAddAccount && acctName !== null && (
+        <div className="row">
+          <input autoFocus placeholder="계정 이름 (예: 회사, 개인2)" value={acctName} onChange={(e) => setAcctName(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setAcctName(null)} />
+          <button
+            className="btn primary"
+            disabled={!acctName.trim()}
+            onClick={async () => {
+              try {
+                await onAddAccount(acctName)
+                setAcctName(null)
+              } catch (e) {
+                setMsg(String((e as Error).message ?? e))
+              }
+            }}
+          >
+            추가
+          </button>
+          <button className="btn ghost" onClick={() => setAcctName(null)}>
+            취소
+          </button>
+        </div>
+      )}
     </div>
   )
 }

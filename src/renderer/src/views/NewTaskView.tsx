@@ -1,3 +1,9 @@
+import { AlertTriangle, ArrowRightLeft, FlaskConical, Plus, ShieldCheck, Users, X } from 'lucide-react'
+
+function FlowIcon({ id }: { id: string }) {
+  const I = id === 'relay' ? ArrowRightLeft : id === 'crosscheck' ? ShieldCheck : id === 'tester' ? FlaskConical : Users
+  return <I className="ico fi" />
+}
 import { useEffect, useMemo, useState } from 'react'
 import type { FlowType, RoleName, TaskConfig } from '@core/types'
 import { DEFAULT_ROLE_PROMPTS } from '@core/prompts'
@@ -84,17 +90,20 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
       <OnboardingBanner />
       <div className="wizard">
         <div className="step">
-          <span className="label">1. 목표</span>
+          <span className="label"><span className="num">01</span>목표</span>
           <textarea rows={4} placeholder="무엇을 해야 하나요? (예: src/parser.ts의 버그를 고치고 테스트 추가)" value={goal} onChange={(e) => setGoal(e.target.value)} />
           <input placeholder="제목 (비우면 목표 첫 줄)" value={title} onChange={(e) => setTitle(e.target.value)} />
         </div>
 
         <div className="step">
-          <span className="label">2. 흐름</span>
+          <span className="label"><span className="num">02</span>흐름</span>
           <div className="flow-cards">
             {FLOWS.map((f) => (
               <button key={f.id} className={`flow-card ${flow === f.id ? 'sel' : ''}`} onClick={() => setFlow(f.id)}>
-                <strong>{f.name}</strong>
+                <span className="row" style={{ gap: 7 }}>
+                  <FlowIcon id={f.id} />
+                  <strong>{f.name}</strong>
+                </span>
                 <div className="d">{f.desc}</div>
               </button>
             ))}
@@ -102,7 +111,7 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
         </div>
 
         <div className="step">
-          <span className="label">3. 역할별 모델 · 폴백 체인</span>
+          <span className="label"><span className="num">03</span>역할별 모델 · 폴백 체인</span>
           {flow === 'panel' && (
             <div className="role-block">
               <strong>Panel 모델 (병렬 질문)</strong>
@@ -110,12 +119,12 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
                 <div className="row" key={i}>
                   <ModelSelect providers={providers} value={m} onChange={(v) => setPanelModels(panelModels.map((x, j) => (j === i ? v : x)))} />
                   <button className="icon-btn" disabled={panelModels.length <= 2} onClick={() => setPanelModels(panelModels.filter((_, j) => j !== i))}>
-                    ✕
+                    <X className="ico" />
                   </button>
                 </div>
               ))}
               <button className="btn ghost small" onClick={() => setPanelModels([...panelModels, ''])} style={{ alignSelf: 'flex-start' }}>
-                + 모델 추가
+                <Plus className="ico" /> 모델 추가
               </button>
             </div>
           )}
@@ -140,7 +149,7 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
         </div>
 
         <div className="step">
-          <span className="label">4. 작업 폴더 {flow === 'tester' ? '· 검증 명령' : '(선택)'}</span>
+          <span className="label"><span className="num">04</span>작업 폴더 {flow === 'tester' ? '· 검증 명령' : '(선택)'}</span>
           <div className="row">
             <input placeholder="작업 폴더 — CLI 에이전트의 cwd, git diff 인계, 검증 명령 실행 위치" value={workdir} onChange={(e) => setWorkdir(e.target.value)} />
             <button className="btn" onClick={async () => setWorkdir((await api.pickFolder()) ?? workdir)}>
@@ -163,7 +172,7 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
         {validation.warnings.length > 0 && (
           <div className="warnings">
             {validation.warnings.map((e) => (
-              <div key={e}>⚠ {e}</div>
+              <div key={e} className="row" style={{ gap: 6 }}><AlertTriangle className="ico" style={{ width: 13, height: 13 }} /> {e}</div>
             ))}
           </div>
         )}

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { classifyError, normalizeError } from '../errors'
 import { parseClaudeRateLimitEvent, type LimitGroup } from '../limits'
-import type { ModelInfo, Provider, ProviderError, ProviderType, RunRequest, RunResult, StreamEvent, Usage } from '../types'
+import type { CommandPolicy, ModelInfo, Provider, ProviderError, ProviderType, RunRequest, RunResult, StreamEvent, Usage } from '../types'
 
 export type CliType = Extract<ProviderType, 'cli-claude' | 'cli-codex' | 'cli-gemini' | 'cli-antigravity'>
 
@@ -49,6 +49,9 @@ export interface CliOptions {
   extraArgs?: string[]
   env?: NodeJS.ProcessEnv
   timeoutMs?: number
+  /** 작업 폴더가 있을 때 셸 명령 실행 권한 */
+  commands?: CommandPolicy
+  commandAllow?: string[]
   /** 실행 중 관찰한 사용 한도 (claude의 rate_limit_event) */
   onLimits?: (g: LimitGroup) => void
 }
@@ -64,7 +67,7 @@ interface ParseState {
 
 interface CliSpec {
   /** promptInArgs면 prompt 인자로 프롬프트를 받는다 (stdin은 비움) */
-  args(model: string | undefined, hasWorkdir: boolean, cwd: string, system?: string, prompt?: string): string[]
+  args(model: string | undefined, hasWorkdir: boolean, cwd: string, system?: string, prompt?: string, perm?: Perm): string[]
   promptInArgs?: boolean
   /** 모델 목록을 주는 하위 명령 (없으면 설정의 모델 목록) */
   modelsArgs?: string[]
@@ -72,6 +75,18 @@ interface CliSpec {
   prompt(req: RunRequest, systemInArgs: boolean): string
   systemInArgs: boolean
   line(obj: Record<string, unknown>, st: ParseState, emit: (e: StreamEvent) => void): void
+}
+
+/** 셸 명령 권한. 작업 폴더가 없으면 항상 off (앱 전용 임시 폴더에서는 명령을 풀지 않음) */
+interface Perm {
+  policy: CommandPolicy
+  allow: string[]
+}
+
+/** "npm run" → Bash(npm run:*). 이미 규칙 형식(Bash(...), Read 등)이면 그대로 */
+export function claudeAllowRule(entry: string): string {
+  const e = entry.trim()
+  return /^[A-Za-z]+(\(.*\))?$/.test(e) && /^[A-Z]/.test(e) ? e : `Bash(${e}:*)`
 }
 
 const num = (v: unknown) => (typeof v === 'number' ? v : 0)
@@ -89,7 +104,7 @@ const SPECS: Record<CliType, CliSpec> = {
   'cli-antigravity': {
     systemInArgs: false,
     promptInArgs: true,
-    args: (model, hasWorkdir, _cwd, _system, prompt) => [
+    args: (model, hasWorkdir, _cwd, _system, prompt, perm) => [
       '-p',
       prompt ?? '',
       '--output-format',
@@ -97,6 +112,7 @@ const SPECS: Record<CliType, CliSpec> = {
       // 작업 폴더가 있을 때만 파일 편집 허용, 없으면 계획(읽기) 모드
       '--mode',
       hasWorkdir ? 'accept-edits' : 'plan',
+      ...(perm?.policy === 'all' ? ['--dangerously-skip-permissions'] : []),
       ...(model ? ['--model', model] : [])
     ],
     prompt: withSystem,
@@ -134,15 +150,17 @@ const SPECS: Record<CliType, CliSpec> = {
   // claude -p --output-format stream-json --verbose --include-partial-messages
   'cli-claude': {
     systemInArgs: true,
-    args: (model, hasWorkdir, _cwd, system) => [
+    args: (model, hasWorkdir, _cwd, system, _prompt, perm) => [
       '-p',
       '--output-format',
       'stream-json',
       '--verbose',
       '--include-partial-messages',
       // 작업 폴더가 있을 때만 파일 편집 허용. 셸 명령은 승인 없이 실행되지 않음(-p 모드에선 거부)
+      // 명령 권한: all → 모든 도구 승인 없이, allowlist → 적은 명령만 허용
       '--permission-mode',
-      hasWorkdir ? 'acceptEdits' : 'default',
+      perm?.policy === 'all' ? 'bypassPermissions' : hasWorkdir ? 'acceptEdits' : 'default',
+      ...(perm?.policy === 'allowlist' && perm.allow.length ? ['--allowedTools', ...perm.allow.map(claudeAllowRule)] : []),
       ...(system ? ['--append-system-prompt', system] : []),
       ...(model ? ['--model', model] : [])
     ],
@@ -190,15 +208,15 @@ const SPECS: Record<CliType, CliSpec> = {
   // codex exec --json [-m model] -C cwd -s sandbox -   (프롬프트는 stdin)
   'cli-codex': {
     systemInArgs: false,
-    args: (model, hasWorkdir, cwd) => [
+    args: (model, hasWorkdir, cwd, _system, _prompt, perm) => [
       'exec',
       '--json',
       '--skip-git-repo-check',
       '-C',
       cwd,
-      // workspace-write: 작업 폴더 안에서만 쓰기 가능한 샌드박스
-      '-s',
-      hasWorkdir ? 'workspace-write' : 'read-only',
+      // workspace-write: 작업 폴더 안에서만 쓰기 가능한 샌드박스 (명령도 그 안에서 실행)
+      // all: 샌드박스 없이 (네트워크·git push 등 가능)
+      ...(perm?.policy === 'all' ? ['--dangerously-bypass-approvals-and-sandbox'] : ['-s', hasWorkdir ? 'workspace-write' : 'read-only']),
       ...(model ? ['-m', model] : []),
       '-'
     ],
@@ -229,13 +247,13 @@ const SPECS: Record<CliType, CliSpec> = {
   // gemini -p "" --output-format stream-json [-m model] --approval-mode ...  (프롬프트는 stdin)
   'cli-gemini': {
     systemInArgs: false,
-    args: (model, hasWorkdir) => [
+    args: (model, hasWorkdir, _cwd, _system, _prompt, perm) => [
       '-p',
       '',
       '--output-format',
       'stream-json',
       '--approval-mode',
-      hasWorkdir ? 'auto_edit' : 'plan',
+      perm?.policy === 'all' ? 'yolo' : hasWorkdir ? 'auto_edit' : 'plan',
       // 작업 폴더가 없을 때 쓰는 앱 전용 빈 임시 폴더만 신뢰 처리 (사용자 폴더의 신뢰 검사는 우회하지 않음)
       ...(hasWorkdir ? [] : ['--skip-trust']),
       ...(model ? ['-m', model] : [])
@@ -299,7 +317,10 @@ export class CliProvider implements Provider {
     const model = req.model && req.model !== 'default' ? req.model : undefined
     const promptText = spec.prompt(req, spec.systemInArgs)
     const args = [
-      ...spec.args(model, hasWorkdir, cwd, spec.systemInArgs ? req.system : undefined, spec.promptInArgs ? promptText : undefined),
+      ...spec.args(model, hasWorkdir, cwd, spec.systemInArgs ? req.system : undefined, spec.promptInArgs ? promptText : undefined, {
+        policy: hasWorkdir ? (this.opts.commands ?? 'off') : 'off',
+        allow: this.opts.commandAllow ?? []
+      }),
       ...(this.opts.extraArgs ?? [])
     ]
     const st: ParseState = { text: '', usage: { input: 0, output: 0 }, stopReason: '', streamed: false }

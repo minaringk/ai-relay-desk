@@ -4,6 +4,7 @@ import { commitAll, createTaskWorktree, fileDiff, listChanges, listRefs, mergeIn
 import { detectBinary } from '../core/node/detect'
 import { filterFiles, listFiles, readText, writeText } from '../core/node/files'
 import { Orchestrator } from '../core/orchestrator'
+import { attributePorts, parseLsofCwd, parseLsofListen, parsePs } from '../core/ports'
 import { nodeOrchDeps } from '../core/node/orchDeps'
 import { execFile } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
@@ -464,4 +465,20 @@ export function registerAutomationIpc(a: Automations): void {
   ipcMain.handle('automations:setEnabled', (_e, id: string, enabled: boolean) => a.setEnabled(String(id), !!enabled))
   ipcMain.handle('automations:runNow', (_e, id: string) => a.runNow(String(id), 'manual'))
   ipcMain.handle('automations:cancel', (_e, runId: string) => a.cancel(String(runId)))
+}
+
+// ---------- 포트 감지 ----------
+const run = (cmd: string, args: string[]) => new Promise<string>((r) => execFile(cmd, args, { timeout: 8_000, maxBuffer: 8 * 1024 * 1024 }, (_e, out) => r(String(out ?? ''))))
+export function registerPortsIpc(t: PtyHost, host: EngineHost): void {
+  ipcMain.handle('ports:list', async () => {
+    const listens = parseLsofListen(await run('/usr/sbin/lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn']))
+    if (!listens.length) return []
+    const pids = [...new Set(listens.map((l) => l.pid))]
+    const [ps, cwdOut] = await Promise.all([run('/bin/ps', ['-axo', 'pid=,ppid=']), run('/usr/sbin/lsof', ['-a', '-d', 'cwd', '-Fn', '-p', pids.join(',')])])
+    const tasks = host.store
+      .listTasks()
+      .map((x) => ({ id: x.id, dir: x.worktree && !x.worktree.removedAt ? x.worktree.path : x.workdir }))
+      .filter((x): x is { id: string; dir: string } => !!x.dir)
+    return attributePorts(listens, { parent: parsePs(ps), cwd: parseLsofCwd(cwdOut), terms: t.pids(), tasks })
+  })
 }

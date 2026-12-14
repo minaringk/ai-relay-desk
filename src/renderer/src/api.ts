@@ -282,3 +282,8 @@ export const automations = {
   runNow: (id: string) => call<AutomationRun>('automations:runNow', id),
   cancel: (runId: string) => call<void>('automations:cancel', runId)
 }
+
+// ---------- 포트 감지 ----------
+import type { ListenPort } from '@core/ports'
+export type { ListenPort }
+export const ports = { list: () => call<ListenPort[]>('ports:list') }

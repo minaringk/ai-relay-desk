@@ -562,3 +562,13 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 5
 .auto-runs .note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
 .auto-edit { border: 1px solid var(--accent); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .auto-edit .label { color: var(--muted); min-width: 56px; }
+
+/* 포트 · 터미널 탭 이름 */
+.ports { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.port-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--ok); color: var(--ok); text-decoration: none; }
+.port-chip:hover { background: color-mix(in srgb, var(--ok) 15%, transparent); }
+.port-chip .ico { width: 10px; height: 10px; }
+.term-meta { display: flex; align-items: center; gap: 8px; }
+.term-meta .cwd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-tab .rename { width: 130px; padding: 0 4px; font-size: 12px; height: 18px; }
+.dot-port { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }

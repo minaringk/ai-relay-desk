@@ -6,7 +6,7 @@ import { EngineHost } from './engineHost'
 import { ExplorerHost } from './explorerHost'
 import { Projects } from './projects'
 import { Automations } from './automations'
-import { registerAutomationIpc, registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
+import { registerAutomationIpc, registerPortsIpc, registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -115,6 +115,7 @@ app.whenReady().then(async () => {
   const terms = new PtyHost()
   explorer.pty = terms
   registerTermIpc(terms, services, engineHost)
+  registerPortsIpc(terms, engineHost)
   app.on('will-quit', () => terms.dispose())
   registerExplorerIpc(services, explorer)
   // 탐색기 인덱스는 시작 직후 백그라운드에서 증분 갱신 → 이후 폴더 감시

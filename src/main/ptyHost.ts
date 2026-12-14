@@ -76,6 +76,11 @@ export class PtyHost {
     return { ...info }
   }
 
+  /** 살아 있는 터미널의 셸 pid (포트 감지용) */
+  pids(): { id: string; pid: number }[] {
+    return [...this.terms.values()].filter((t) => t.info.alive).map((t) => ({ id: t.info.id, pid: t.p.pid }))
+  }
+
   list(): TermInfo[] {
     return [...this.terms.values()].map((t) => ({ ...t.info })).sort((a, b) => a.createdAt - b.createdAt)
   }

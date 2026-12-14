@@ -26,20 +26,29 @@ export function Meter({ w }: { w?: LimitWindow }) {
   )
 }
 
+/** 남은 양을 알 수 있는 CLI 종류 */
+const LIMIT_TYPES = ['cli-claude', 'cli-codex', 'cli-antigravity']
+
 /** 사이드바 하단: 계정별 남은 양 (Orca처럼 한눈에) */
 export function QuotaPanel({ providers, onOpen }: { providers: ProviderStatus[]; onOpen: () => void }) {
   const [limits, refresh] = useLimits()
   const [busy, setBusy] = useState(false)
-  const label = (id: string) => providers.find((p) => p.id === id)?.label.replace(/\s*\(.*\)$/, '') ?? id
+  const [probing, setProbing] = useState<string>()
+  const label = (id: string) => providers.find((p) => p.id === id)?.label.replace(/\s*\(.*\)$/, '').replace(/\s+CLI$/, '') ?? id
   const rows = limits
     .map((l) => {
-      // 모델군이 여러 개(agy)면 가장 여유 있는 모델군 기준이 아니라, 각 모델군의 가장 빡빡한 창을 보여 준다
+      // 모델군이 여러 개(agy)면 각 모델군의 가장 빡빡한 창을 보여 준다
       const groups = l.groups
         .map((g) => ({ name: g.name, w: g.windows.filter((w) => !w.disabled && w.usedPct !== undefined).sort((a, b) => (b.usedPct ?? 0) - (a.usedPct ?? 0))[0] ?? g.windows[0] }))
         .filter((g) => g.w)
       return { l, groups }
     })
     .filter((r) => r.groups.length)
+  // 연결됐지만 아직 남은 양을 받지 못한 계정도 자리를 만든다 (claude는 실행해야 알 수 있음)
+  const known = new Set(rows.map((r) => r.l.providerId))
+  const pending = providers.filter((p) => p.enabled && p.cliPath && p.cliLoggedIn !== false && LIMIT_TYPES.includes(p.type) && !known.has(p.id))
+  const order = (id: string) => providers.findIndex((p) => p.id === id)
+  rows.sort((a, b) => order(a.l.providerId) - order(b.l.providerId))
   return (
     <div className="quota">
       <div className="quota-head">
@@ -57,21 +66,52 @@ export function QuotaPanel({ providers, onOpen }: { providers: ProviderStatus[];
           <RefreshCw className="ico" style={{ width: 12, height: 12, animation: busy ? 'spin 1s linear infinite' : undefined }} />
         </button>
       </div>
-      {rows.length === 0 && <div className="q-empty">CLI 계정을 쓰면 여기에 남은 양이 표시됩니다.</div>}
+      {rows.length === 0 && pending.length === 0 && <div className="q-empty">CLI 계정을 쓰면 여기에 남은 양이 표시됩니다.</div>}
       {rows.map(({ l, groups }) => (
         <div key={l.providerId} className="q-acct" title={groups.map((g) => `${g.name ? g.name + ' · ' : ''}${g.w.label} ${g.w.usedPct ?? '?'}% 사용${g.w.resetsAt ? ` · ${fmtUntil(g.w.resetsAt)} 초기화` : ''}`).join('\n')}>
           {groups.map((g, i) => (
             <div key={i} className="q-bars">
               <div className="q-name">
                 <span className="n">
-                  {i === 0 ? label(l.providerId) : ''}
-                  {g.name && <span className="muted">{i === 0 ? ' · ' : ''}{shortGroup(g.name)}</span>}
+                  {label(l.providerId)}
+                  {g.name && <span className="muted"> · {shortGroup(g.name)}</span>}
                 </span>
                 <span className={`v ${level(g.w)}`}>{g.w.usedPct === undefined ? g.w.label : `${g.w.label} ${Math.round(100 - g.w.usedPct)}% 남음`}</span>
               </div>
               <Meter w={g.w} />
             </div>
           ))}
+        </div>
+      ))}
+      {pending.map((p) => (
+        <div key={p.id} className="q-acct" title={p.type === 'cli-claude' ? 'Claude는 앱에서 한 번 실행해야 남은 양을 알 수 있습니다. [확인]은 짧은 호출(haiku) 한 번으로 사용량을 조금 씁니다.' : '아직 기록이 없습니다. 한 번 사용하면 표시됩니다.'}>
+          <div className="q-bars">
+            <div className="q-name">
+              <span className="n">{label(p.id)}</span>
+              <span className="v">
+                아직 모름
+                {p.type === 'cli-claude' && (
+                  <button
+                    className="q-probe"
+                    disabled={!!probing}
+                    onClick={async () => {
+                      setProbing(p.id)
+                      try {
+                        await api.limits.probe(p.id)
+                      } catch (e) {
+                        console.error(e)
+                      } finally {
+                        setProbing(undefined)
+                      }
+                    }}
+                  >
+                    {probing === p.id ? '확인 중…' : '확인'}
+                  </button>
+                )}
+              </span>
+            </div>
+            <Meter />
+          </div>
         </div>
       ))}
     </div>

@@ -572,3 +572,11 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 5
 .term-meta .cwd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .term-tab .rename { width: 130px; padding: 0 4px; font-size: 12px; height: 18px; }
 .dot-port { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
+
+/* 공유 메모판 · 작업 메모 */
+.board { display: flex; flex-direction: column; gap: 4px; border-top: 1px dashed var(--border); padding-top: 8px; }
+.board input { flex: 1; }
+.board-msg { line-height: 1.5; }
+.board-msg .from { font-family: var(--mono); font-size: 10.5px; padding: 0 5px; border: 1px solid var(--border); border-radius: 3px; margin-right: 4px; color: var(--muted); }
+.board-msg .from.human { color: var(--accent-text, var(--accent)); border-color: var(--accent); }
+.memo-box { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px; background: var(--bg-elev); }

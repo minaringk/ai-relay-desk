@@ -299,6 +299,7 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
             />
           ) : editLedger === null ? (
             <div className="ledger-body">
+              <MemoBox task={task} />
               {task.workdir && <div className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }}><Folder className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {task.workdir}</div>}
               <Markdown text={task.ledger} />
             </div>
@@ -380,4 +381,41 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
       )
     }
   }
+}
+
+/** 사람이 남기는 작업 메모: 저장하면 다음 실행 때 작업자에게 한 번 전달 */
+function MemoBox({ task }: { task: TaskWithRun }) {
+  const [text, setText] = useState(task.memo?.text ?? '')
+  const [open, setOpen] = useState(!!task.memo)
+  useEffect(() => {
+    setText(task.memo?.text ?? '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [task.id])
+  const dirty = text !== (task.memo?.text ?? '')
+  const pending = task.memo && (!task.memo.deliveredAt || task.memo.updatedAt > task.memo.deliveredAt)
+  if (!open)
+    return (
+      <button className="link-btn small" style={{ marginBottom: 8 }} onClick={() => setOpen(true)}>
+        + 작업 메모 (다음 실행 때 작업자에게 전달)
+      </button>
+    )
+  return (
+    <div className="memo-box">
+      <div className="row small" style={{ justifyContent: 'space-between' }}>
+        <span className="eyebrow">작업 메모</span>
+        <span className="muted">{dirty ? '저장 안 됨' : pending ? '다음 실행 때 전달' : task.memo ? '전달됨' : ''}</span>
+      </div>
+      <textarea rows={3} value={text} placeholder="예: 공개 API 이름은 바꾸지 말 것, 테스트는 pnpm test" onChange={(e) => setText(e.target.value)} />
+      {dirty && (
+        <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+          <button className="btn small ghost" onClick={() => setText(task.memo?.text ?? '')}>
+            되돌리기
+          </button>
+          <button className="btn small primary" onClick={() => void tasks.setMemo(task.id, text)}>
+            저장
+          </button>
+        </div>
+      )}
+    </div>
+  )
 }

@@ -217,3 +217,38 @@ describe('작업 중 사람에게 묻기', () => {
     expect(prompts.find((x) => x.includes('# 네 하위 작업: After'))).toContain('Q 요약: shared를 파랑으로 바꿈')
   })
 })
+
+describe('에이전트끼리 대화 (공유 메모판)', () => {
+  it('먼저 끝난 작업자의 NOTE: 줄이 메모판에 올라가고, 아직 실행 중인 작업자에게 전달되며, 사람 메모도 전달', async () => {
+    const { base, r } = repo()
+    const got: string[] = []
+    const planner = new MockProvider({ id: 'planner', script: () => ({ text: planJson([{ key: 'fast', title: 'Fast', instructions: 'a', dependsOn: [] }, { key: 'slow', title: 'Slow', instructions: 'b', dependsOn: [] }]) }) })
+    const worker = new MockProvider({
+      id: 'worker',
+      chunkDelayMs: 8,
+      script: (req) => {
+        const msg = last(req)
+        if (/# 네 하위 작업: Fast/.test(msg)) return { text: '완료\nNOTE: util.ts의 parse()를 parseInput()으로 이름을 바꿨음' }
+        if (msg.includes('# 공유 메모')) {
+          got.push(msg)
+          return { text: '반영함' }
+        }
+        return { text: '느린 작업 '.repeat(120) }
+      }
+    })
+    const h = makeHarness([planner, worker])
+    const { o, parent } = await startOrch(h, base, r)
+    await o.plan(parent.id)
+    await o.approve(parent.id, h.store.getTask(parent.id)!.orch!.subtasks)
+    // slow가 아직 도는 동안 사람도 메모를 남김
+    await until(() => (h.store.getTask(parent.id)!.orch!.board?.length ?? 0) > 0, 4000)
+    await o.post(parent.id, '테스트는 node --test로 돌려 주세요')
+    await until(() => h.store.getTask(parent.id)!.orch!.phase === 'done', 10000)
+    const p = h.store.getTask(parent.id)!
+    expect(p.orch!.board!.map((b) => `${b.from}: ${b.text}`)).toEqual(['Fast: util.ts의 parse()를 parseInput()으로 이름을 바꿨음', '사람: 테스트는 node --test로 돌려 주세요'])
+    // slow는 실행 중에 두 메모를 (지금 차례가 끝난 뒤) 받았다
+    expect(got.join('\n')).toContain('parseInput')
+    expect(got.join('\n')).toContain('node --test')
+    expect(p.orch!.subtasks.every((s) => s.status === 'merged')).toBe(true)
+  })
+})

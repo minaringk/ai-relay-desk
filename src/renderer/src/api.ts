@@ -125,6 +125,7 @@ export const tasks = {
   remove: (id: string) => call<void>('tasks:delete', id),
   setLedger: (id: string, ledger: string) => call<void>('tasks:setLedger', id, ledger),
   rename: (id: string, title: string) => call<void>('tasks:rename', id, title),
+  setMemo: (id: string, text: string) => call<void>('tasks:setMemo', id, text),
   respondApproval: (id: string, answer: 'allow' | 'always' | 'deny') => call<void>('approval:respond', id, answer)
 }
 
@@ -248,6 +249,8 @@ export const orch = {
   stop: (id: string) => call<void>('orch:stop', id),
   /** 하위 작업의 질문에 답하기 */
   answer: (id: string, key: string, text: string) => call<void>('orch:answer', id, key, text),
+  /** 공유 메모판에 올리기 (실행 중인 작업자에게 전달) */
+  post: (id: string, text: string) => call<void>('orch:post', id, text),
   resume: (id: string) => call<void>('orch:resume', id)
 }
 

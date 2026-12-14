@@ -27,6 +27,11 @@ export function nodeOrchDeps(engine: Engine, store: Store, worktreeRoot: string)
       await git(dir, ['reset', '--hard', '-q'])
       await git(dir, ['clean', '-fdq'])
     },
+    assistantItems: (id) =>
+      store
+        .listItems(id)
+        .filter((i) => i.kind === 'assistant' && i.content)
+        .map((i) => ({ id: i.id, content: i.content })),
     lastAssistantText: (id) =>
       store
         .listItems(id)

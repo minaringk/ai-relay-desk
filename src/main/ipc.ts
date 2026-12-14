@@ -281,6 +281,13 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const t = store.updateTask(id, { ledger })
     broadcast('engine:event', { type: 'task', task: t })
   })
+  ipcMain.handle('tasks:setMemo', (_e, id: string, text: string) => {
+    const cur = store.getTask(String(id))
+    if (!cur) throw new Error('작업이 없습니다.')
+    const body = String(text ?? '').slice(0, 10_000)
+    const t = store.updateTask(cur.id, { memo: body.trim() ? { text: body, updatedAt: Date.now(), deliveredAt: cur.memo?.text === body ? cur.memo.deliveredAt : undefined } : undefined })
+    broadcast('engine:event', { type: 'task', task: t })
+  })
   ipcMain.handle('tasks:rename', (_e, id: string, title: string) => {
     const t = store.updateTask(id, { title })
     broadcast('engine:event', { type: 'task', task: t })
@@ -430,6 +437,7 @@ export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
     return o.resolve(String(id), String(key), action)
   })
   ipcMain.handle('orch:stop', (_e, id: string) => o.stop(String(id)))
+  ipcMain.handle('orch:post', (_e, id: string, text: string) => o.post(String(id), String(text ?? '')))
   ipcMain.handle('orch:answer', (_e, id: string, key: string, text: string) => o.answer(String(id), String(key), String(text ?? '')))
   ipcMain.handle('orch:resume', (_e, id: string) => {
     const t = store.getTask(String(id))

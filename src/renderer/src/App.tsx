@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
-import { api, tasks, type EngineEvent, type ProviderStatus, type TaskWithRun } from './api'
-import { BarChart3, FolderSearch, LayoutList, MessageSquare, Plus, Settings2 } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, tasks, term, type EngineEvent, type ProviderStatus, type TaskWithRun, type TermEvent } from './api'
+import { BarChart3, FolderSearch, LayoutList, MessageSquare, Plus, Settings2, SquareTerminal } from 'lucide-react'
 import { ApprovalModal } from './components/ApprovalModal'
 import { QuotaPanel } from './components/QuotaPanel'
 import { Resizer, useStoredSize } from './components/Resizer'
 import { applyAccent } from './theme'
 import { BoardView } from './views/BoardView'
+import { TerminalView } from './views/TerminalView'
 import { ChatView } from './views/ChatView'
 import { ExplorerView } from './views/ExplorerView'
 import { NewTaskView } from './views/NewTaskView'
@@ -13,7 +14,7 @@ import { SettingsView } from './views/SettingsView'
 import { TaskView } from './views/TaskView'
 import { UsageView } from './views/UsageView'
 
-type View = { name: 'new' } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' } | { name: 'explorer' } | { name: 'board' }
+type View = { name: 'new' } | { name: 'task'; id: string } | { name: 'chat' } | { name: 'settings' } | { name: 'usage' } | { name: 'explorer' } | { name: 'board' } | { name: 'terminal'; id?: string }
 
 const FLOW_NAME: Record<string, string> = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester', panel: 'Panel' }
 
@@ -36,6 +37,19 @@ export function App() {
   const [taskList, setTaskList] = useState<TaskWithRun[]>([])
 
   const [sideW, setSideW, resetSideW] = useStoredSize('sidebar', 248, 180, 480)
+  // Relay 안 터미널: 어디서든 "터미널"을 누르면 새 탭이 열리고 터미널 화면으로 이동
+  const lastTerm = useRef<string | undefined>(undefined)
+  const [termCount, setTermCount] = useState(0)
+  useEffect(() => {
+    void term.list().then((l) => setTermCount(l.filter((t) => t.alive).length))
+    return api.on<TermEvent>('term:event', (e) => {
+      if (e.type === 'list') setTermCount(e.list.filter((t) => t.alive).length)
+      if (e.type === 'open') {
+        lastTerm.current = e.id
+        setView({ name: 'terminal', id: e.id })
+      }
+    })
+  }, [])
 
   const refresh = useCallback(async () => {
     setProviders(await api.providers.status())
@@ -100,6 +114,10 @@ export function App() {
             <LayoutList className="ico" /> 현황
             {taskList.some((t) => t.running) && <span className="nav-badge mono">{taskList.filter((t) => t.running).length}</span>}
           </button>
+          <button className={view.name === 'terminal' ? 'active' : ''} onClick={() => nav({ name: 'terminal', id: lastTerm.current })}>
+            <SquareTerminal className="ico" /> 터미널
+            {termCount > 0 && <span className="nav-count mono">{termCount}</span>}
+          </button>
           <button className={view.name === 'explorer' ? 'active' : ''} onClick={() => nav({ name: 'explorer' })}>
             <FolderSearch className="ico" /> 탐색기
           </button>
@@ -131,6 +149,15 @@ export function App() {
         )}
         {view.name === 'chat' && <ChatView providers={providers} defaultModel={defaultChain.find((r) => providers.find((p) => p.id === r.split(':')[0])?.available)} />}
         {view.name === 'usage' && <UsageView providers={providers} />}
+        {view.name === 'terminal' && (
+          <TerminalView
+            selected={view.id}
+            onSelect={(id) => {
+              lastTerm.current = id
+              setView({ name: 'terminal', id })
+            }}
+          />
+        )}
         {view.name === 'board' && <BoardView list={taskList} providers={providers} openTask={(id) => nav({ name: 'task', id })} />}
         {view.name === 'explorer' && (
           <ExplorerView

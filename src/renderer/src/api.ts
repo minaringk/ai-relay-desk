@@ -39,7 +39,7 @@ const bridge = (window as unknown as { api: Bridge }).api
 const call = <T,>(channel: string, ...args: unknown[]) => bridge.invoke(channel, ...args) as Promise<T>
 
 export const api = {
-  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
+  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event' | 'term:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
   settings: {
     get: () => call<Settings>('settings:get'),
     set: (s: Settings) => call<Settings>('settings:set', s)
@@ -185,4 +185,31 @@ export const explorer = {
 
 export function errMsg(e: unknown): string {
   return (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
+// ---------- Relay 안 터미널 ----------
+export interface TermInfo {
+  id: string
+  title: string
+  cwd: string
+  command?: string
+  alive: boolean
+  exitCode?: number
+  createdAt: number
+}
+export type TermEvent =
+  | { type: 'data'; id: string; data: string }
+  | { type: 'exit'; id: string; exitCode: number }
+  | { type: 'list'; list: TermInfo[] }
+  | { type: 'open'; id: string }
+
+export const term = {
+  list: () => call<TermInfo[]>('term:list'),
+  /** 빈 셸 (명령 실행은 메인 프로세스가 정한 경우에만: 원래 도구에서 열기, 로그인 등) */
+  create: (o: { cwd?: string; title?: string; cols?: number; rows?: number }) => call<TermInfo>('term:create', o),
+  buffer: (id: string) => call<string>('term:buffer', id),
+  write: (id: string, data: string) => call<void>('term:write', id, data),
+  resize: (id: string, cols: number, rows: number) => call<void>('term:resize', id, cols, rows),
+  rename: (id: string, title: string) => call<void>('term:rename', id, title),
+  close: (id: string) => call<void>('term:close', id)
 }

@@ -16,7 +16,8 @@
     "test:watch": "vitest",
     "dist": "npm run typecheck && npm test && npm run build && electron-builder --mac dmg --arm64",
     "smoke": "electron-vite build && RELAY_SMOKE=1 RELAY_SMOKE_DIR=\"$TMPDIR/relay-smoke\" RELAY_SMOKE_JS=scripts/smoke/m3.js electron .",
-    "real-cli": "electron-vite build && RELAY_REAL=1 RELAY_SMOKE=1 RELAY_SMOKE_DIR=\"${TMPDIR:-/tmp}/relay-real-cli\" RELAY_SMOKE_JS=scripts/smoke/real_cli.js electron ."
+    "real-cli": "electron-vite build && RELAY_REAL=1 RELAY_SMOKE=1 RELAY_SMOKE_DIR=\"${TMPDIR:-/tmp}/relay-real-cli\" RELAY_SMOKE_JS=scripts/smoke/real_cli.js electron .",
+    "postinstall": "node -e \"const fs=require('fs'),p=require('path');const d=p.join('node_modules','node-pty','prebuilds');if(fs.existsSync(d))for(const a of fs.readdirSync(d)){const f=p.join(d,a,'spawn-helper');if(fs.existsSync(f))fs.chmodSync(f,0o755)}\""
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -31,7 +32,10 @@
     "vitest": "^4.1.12"
   },
   "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "lucide-react": "0.468.0",
+    "node-pty": "1.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -62,6 +66,9 @@
     },
     "dmg": {
       "artifactName": "${productName}-${version}-${arch}.dmg"
-    }
+    },
+    "asarUnpack": [
+      "node_modules/node-pty/**"
+    ]
   }
 }

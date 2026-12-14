@@ -1,9 +1,10 @@
 import { app, BrowserWindow, screen, shell } from 'electron'
+import { PtyHost } from './ptyHost'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EngineHost } from './engineHost'
 import { ExplorerHost } from './explorerHost'
-import { registerDebugIpc, registerExplorerIpc, registerIpc, registerTaskIpc } from './ipc'
+import { registerDebugIpc, registerExplorerIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -100,6 +101,10 @@ app.whenReady().then(async () => {
   app.on('will-quit', () => services.permissions.close())
   registerTaskIpc(services, engineHost)
   const explorer = new ExplorerHost(services, engineHost)
+  const terms = new PtyHost()
+  explorer.pty = terms
+  registerTermIpc(terms)
+  app.on('will-quit', () => terms.dispose())
   registerExplorerIpc(services, explorer)
   // 탐색기 인덱스는 시작 직후 백그라운드에서 증분 갱신 → 이후 폴더 감시
   if (!process.env['RELAY_SMOKE_NO_EXPLORER'])

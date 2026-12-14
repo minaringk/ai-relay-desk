@@ -1,0 +1,132 @@
+// Relay 안의 터미널: node-pty로 로그인 셸을 띄우고 렌더러(xterm)와 입출력을 주고받는다.
+// 터미널은 앱이 켜져 있는 동안 유지되고, 화면을 다시 열면 최근 출력(스크롤백)부터 이어서 보여 준다.
+import { BrowserWindow } from 'electron'
+import { existsSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename } from 'node:path'
+import * as pty from 'node-pty'
+
+export interface TermInfo {
+  id: string
+  title: string
+  cwd: string
+  /** 시작할 때 실행한 명령 (없으면 빈 셸) */
+  command?: string
+  alive: boolean
+  exitCode?: number
+  createdAt: number
+}
+
+const SCROLLBACK = 400_000
+// 셸에 입력으로 넣을 명령에는 줄바꿈·제어 문자를 허용하지 않는다 (끝의 Enter는 이쪽에서 붙임)
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/
+
+interface Term {
+  info: TermInfo
+  p: pty.IPty
+  buf: string
+}
+
+const isDir = (p?: string) => {
+  try {
+    return !!p && existsSync(p) && statSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+export class PtyHost {
+  private terms = new Map<string, Term>()
+  private seq = 0
+
+  private broadcast(channel: string, payload: unknown): void {
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload)
+  }
+
+  /** 새 터미널. cwd가 없으면 홈 폴더. command가 있으면 셸이 뜬 뒤 입력해서 실행 */
+  create(opts: { cwd?: string; command?: string; title?: string; cols?: number; rows?: number }): TermInfo {
+    const cwd = isDir(opts.cwd) ? opts.cwd! : homedir()
+    const command = opts.command?.trim()
+    if (command && CONTROL_CHARS.test(command)) throw new Error('명령에 제어 문자가 있어 실행할 수 없습니다.')
+    const shell = process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/zsh'
+    const id = `t${++this.seq}`
+    const p = pty.spawn(shell, ['-l'], {
+      name: 'xterm-256color',
+      cols: Math.max(20, Math.min(500, opts.cols ?? 100)),
+      rows: Math.max(5, Math.min(200, opts.rows ?? 30)),
+      cwd,
+      env: { ...(process.env as Record<string, string>), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'RelayDesk' }
+    })
+    const info: TermInfo = { id, title: opts.title?.trim() || (command ? command.split(/\s+/).slice(0, 2).join(' ') : basename(cwd) || '~'), cwd, command, alive: true, createdAt: Date.now() }
+    const t: Term = { info, p, buf: '' }
+    this.terms.set(id, t)
+    p.onData((d) => {
+      t.buf = (t.buf + d).slice(-SCROLLBACK)
+      this.broadcast('term:event', { type: 'data', id, data: d })
+    })
+    p.onExit(({ exitCode }) => {
+      t.info.alive = false
+      t.info.exitCode = exitCode
+      this.broadcast('term:event', { type: 'exit', id, exitCode })
+      this.broadcast('term:event', { type: 'list', list: this.list() })
+    })
+    if (command) p.write(command + '\r')
+    this.broadcast('term:event', { type: 'list', list: this.list() })
+    return { ...info }
+  }
+
+  list(): TermInfo[] {
+    return [...this.terms.values()].map((t) => ({ ...t.info })).sort((a, b) => a.createdAt - b.createdAt)
+  }
+
+  buffer(id: string): string {
+    return this.terms.get(id)?.buf ?? ''
+  }
+
+  write(id: string, data: string): void {
+    const t = this.terms.get(id)
+    if (t?.info.alive && typeof data === 'string') t.p.write(data)
+  }
+
+  resize(id: string, cols: number, rows: number): void {
+    const t = this.terms.get(id)
+    if (!t?.info.alive) return
+    try {
+      t.p.resize(Math.max(20, Math.min(500, Math.floor(cols))), Math.max(5, Math.min(200, Math.floor(rows))))
+    } catch {
+      /* 이미 종료됨 */
+    }
+  }
+
+  rename(id: string, title: string): void {
+    const t = this.terms.get(id)
+    if (t) t.info.title = String(title).slice(0, 80) || t.info.title
+    this.broadcast('term:event', { type: 'list', list: this.list() })
+  }
+
+  /** 닫기: 살아 있으면 종료하고 목록에서 뺀다 */
+  close(id: string): void {
+    const t = this.terms.get(id)
+    if (!t) return
+    if (t.info.alive)
+      try {
+        t.p.kill()
+      } catch {
+        /* 무시 */
+      }
+    this.terms.delete(id)
+    this.broadcast('term:event', { type: 'list', list: this.list() })
+  }
+
+  /** 새 터미널을 만들고 렌더러에 "이 터미널을 보여 줘"를 알린다 */
+  open(opts: { cwd?: string; command?: string; title?: string }): TermInfo {
+    const info = this.create(opts)
+    this.broadcast('term:event', { type: 'open', id: info.id })
+    return info
+  }
+
+  dispose(): void {
+    for (const id of [...this.terms.keys()]) this.close(id)
+  }
+}

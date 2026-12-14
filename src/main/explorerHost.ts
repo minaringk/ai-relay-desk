@@ -14,7 +14,8 @@ import type { FileSource } from '../core/explorer/sources/common'
 import { defaultGeminiRoot, geminiSource } from '../core/explorer/sources/gemini'
 import { collectGit, parseGitStatus, type GitStatusSummary } from '../core/explorer/sources/git'
 import { collectOrca, ORCA_BIN, parseOrcaRead } from '../core/explorer/sources/orca'
-import { resumeCommand, terminalScript } from '../core/explorer/open'
+import { resumeCommand } from '../core/explorer/open'
+import type { PtyHost } from './ptyHost'
 import { buildImportTranscript, canTakeOver } from '../core/explorer/takeover'
 import {
   EXPLORER_SOURCES,
@@ -78,6 +79,9 @@ export class ExplorerHost {
   private lastWarnings = new Map<ExplorerSource, ExplorerWarning[]>()
   private lastRefresh = 0
   private refreshing: Promise<unknown> | null = null
+
+  /** Relay 안 터미널 (main에서 연결) */
+  pty?: PtyHost
 
   constructor(
     private s: Services,
@@ -321,7 +325,7 @@ export class ExplorerHost {
     const cmd = resumeCommand(item)
     if (!cmd) throw new Error('이 항목은 원래 도구에서 다시 열 수 없습니다.')
     await this.openTerminal(cwd, cmd)
-    return `${this.settings().terminalApp}에서 실행했습니다.`
+    return 'Relay 터미널에서 열었습니다.'
   }
 
   async openFolder(id: string, how: 'finder' | 'editor' | 'terminal'): Promise<void> {
@@ -348,8 +352,10 @@ export class ExplorerHost {
     return ''
   }
 
-  async openTerminal(cwd: string, command: string): Promise<void> {
-    await execText('osascript', ['-e', terminalScript(this.settings().terminalApp, cwd, command)])
+  /** Relay 안의 터미널에서 연다 (외부 터미널 앱을 쓰지 않음) */
+  async openTerminal(cwd: string, command: string, title?: string): Promise<void> {
+    if (!this.pty) throw new Error('터미널을 열 수 없습니다.')
+    this.pty.open({ cwd, command, title })
   }
 
   /** "이 세션 이어받기": 대화를 기록으로 넣은 새 Task를 만들고, 고른 모델이 요약(Ledger) → 이어서 작업 */

@@ -441,13 +441,6 @@ function ExplorerSettingsSection({ settings, save }: { settings: Settings; save:
           <input type="number" min={1} max={6} value={ex.gitScanDepth} onChange={(e) => set({ gitScanDepth: Number(e.target.value) })} />
         </label>
         <label>
-          "원래 도구에서 열기"에 쓸 터미널
-          <select value={ex.terminalApp} onChange={(e) => set({ terminalApp: e.target.value as 'Terminal' | 'iTerm' })}>
-            <option value="Terminal">Terminal.app</option>
-            <option value="iTerm">iTerm</option>
-          </select>
-        </label>
-        <label>
           워크트리를 열 에디터 앱 이름
           <input value={ex.editorApp} onChange={(e) => set({ editorApp: e.target.value })} />
         </label>

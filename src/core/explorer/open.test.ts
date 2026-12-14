@@ -29,4 +29,14 @@ describe('원래 도구에서 열기 — 명령 조립', () => {
     expect(back).toBe(`cd ${shellQuote(cwd)} && claude --resume 'abc'`)
     expect(terminalScript('iTerm', '/a', '')).toContain('create window with default profile')
   })
+
+  it('경로·명령에 제어 문자가 있으면 거부 (iTerm write text 탈출 방지)', () => {
+    for (const bad of ['/tmp/a\u0003b', '/tmp/a\u0015b', '/tmp/a\nb', '/tmp/a\rb', '/tmp/a\u001bb', '/tmp/a\u007fb', '/tmp/a\u009bb']) {
+      expect(() => terminalScript('iTerm', bad, '')).toThrow(/제어 문자/)
+      expect(() => terminalScript('Terminal', bad, '')).toThrow(/제어 문자/)
+    }
+    expect(() => terminalScript('iTerm', '/tmp/ok', 'echo a\u0003')).toThrow(/제어 문자/)
+    // 한글·공백·따옴표 같은 일반 문자는 그대로 허용
+    expect(terminalScript('iTerm', `/Users/dev/내 폴더/it's`, `claude --resume 'abc'`)).toContain('write text')
+  })
 })

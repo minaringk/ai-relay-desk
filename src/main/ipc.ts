@@ -2,6 +2,7 @@ import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { commitAll, createTaskWorktree, fileDiff, listChanges, listRefs, mergeIntoTarget, pushBranch, removeTaskWorktree, repoInfo, sourceStatus } from '../core/node/worktree'
 import { detectBinary } from '../core/node/detect'
+import { filterFiles, listFiles, readText, writeText } from '../core/node/files'
 import { Orchestrator } from '../core/orchestrator'
 import { nodeOrchDeps } from '../core/node/orchDeps'
 import { execFile } from 'node:child_process'
@@ -180,6 +181,29 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const repo = t.workdir ? await repoInfo(t.workdir) : undefined
     return repo ? { dir: repo.root, base: 'HEAD', task: t } : { task: t }
   }
+  /** 파일 보기·편집: 워크트리(또는 작업 폴더) 안에서만 */
+  const fileRoot = (id: string) => {
+    const t = store.getTask(String(id))
+    if (!t) throw new Error('작업이 없습니다.')
+    const dir = t.worktree && !t.worktree.removedAt ? t.worktree.path : t.workdir
+    if (!dir) throw new Error('작업 폴더가 없습니다.')
+    return { t, dir }
+  }
+  ipcMain.handle('tasks:files', async (_e, id: string, query: string) => {
+    const { dir } = fileRoot(id)
+    const all = await listFiles(dir)
+    return { total: all.length, files: filterFiles(all, String(query ?? '')) }
+  })
+  ipcMain.handle('tasks:readFile', (_e, id: string, rel: string) => {
+    const r = readText(fileRoot(id).dir, String(rel))
+    return { ...r, content: r.content }
+  })
+  ipcMain.handle('tasks:writeFile', (_e, id: string, rel: string, content: string) => {
+    const { t, dir } = fileRoot(id)
+    if (engine.isRunning(t.id)) throw new Error('실행 중에는 저장할 수 없습니다 (에이전트가 같은 파일을 고칠 수 있음).')
+    writeText(dir, String(rel), String(content ?? ''))
+    broadcast('engine:event', { type: 'task', task: store.updateTask(t.id, {}) })
+  })
   ipcMain.handle('tasks:changes', async (_e, id: string) => {
     const d = await diffTarget(String(id))
     if (!d.dir) return { git: false, files: [] }

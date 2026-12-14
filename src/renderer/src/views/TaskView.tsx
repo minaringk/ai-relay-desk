@@ -7,6 +7,7 @@ import { Markdown } from '../components/Markdown'
 import { Resizer, useStoredSize } from '../components/Resizer'
 import { ChangesPanel } from '../components/ChangesPanel'
 import { OrchPanel } from '../components/OrchPanel'
+import { FilesPanel } from '../components/FilesPanel'
 import { enterToSend, fmtTokens, modelColor, modelLabel } from '../util'
 
 const FLOW_LABEL = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester loop', panel: 'Panel' }
@@ -21,7 +22,8 @@ export function TaskView({ taskId, providers, onDeleted, openTask }: { taskId: s
   const [editLedger, setEditLedger] = useState<string | null>(null)
   const [handoffRole, setHandoffRole] = useState<RoleName>('worker')
   const [queue, setQueue] = useState<string[]>([])
-  const [panel, setPanel] = useState<'ledger' | 'changes'>('ledger')
+  const [panel, setPanel] = useState<'ledger' | 'changes' | 'files'>('ledger')
+  const [openFile, setOpenFile] = useState<string>()
   const [changeCount, setChangeCount] = useState(0)
   const [ledgerW, setLedgerW, resetLedgerW] = useStoredSize('ledger', 340, 220, 900)
   const [composerH, setComposerH, resetComposerH] = useStoredSize('composer', 76, 44, 560)
@@ -44,6 +46,7 @@ export function TaskView({ taskId, providers, onDeleted, openTask }: { taskId: s
     setQueue([])
     setEditLedger(null)
     setChangeCount(0)
+    setOpenFile(undefined)
     void load()
   }, [load])
 
@@ -241,6 +244,9 @@ export function TaskView({ taskId, providers, onDeleted, openTask }: { taskId: s
               <button className={panel === 'changes' ? 'on' : ''} onClick={() => setPanel('changes')} disabled={!task.workdir} title={task.workdir ? '바뀐 파일과 diff' : '작업 폴더가 없는 작업'}>
                 변경 사항{changeCount ? ` ${changeCount}` : ''}
               </button>
+              <button className={panel === 'files' ? 'on' : ''} onClick={() => setPanel('files')} disabled={!task.workdir} title={task.workdir ? '작업 폴더의 파일 보기·편집' : '작업 폴더가 없는 작업'}>
+                파일
+              </button>
             </div>
             {panel !== 'ledger' ? null : editLedger === null ? (
               <button className="btn small ghost" disabled={running} onClick={() => setEditLedger(task.ledger)}>
@@ -263,8 +269,18 @@ export function TaskView({ taskId, providers, onDeleted, openTask }: { taskId: s
               </div>
             )}
           </header>
-          {panel === 'changes' && task.workdir ? (
-            <ChangesPanel task={task} providers={providers} onCount={setChangeCount} />
+          {panel === 'files' && task.workdir ? (
+            <FilesPanel task={task} file={openFile} onFile={setOpenFile} />
+          ) : panel === 'changes' && task.workdir ? (
+            <ChangesPanel
+              task={task}
+              providers={providers}
+              onCount={setChangeCount}
+              onOpenFile={(f) => {
+                setOpenFile(f)
+                setPanel('files')
+              }}
+            />
           ) : editLedger === null ? (
             <div className="ledger-body">
               {task.workdir && <div className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }}><Folder className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {task.workdir}</div>}

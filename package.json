@@ -1,0 +1,66 @@
+{
+  "name": "ai-relay-desk",
+  "productName": "AI Relay Desk",
+  "version": "0.1.0",
+  "description": "여러 AI를 하나의 작업에 붙여 교차검증·자동 인계하는 macOS 데스크톱 앱",
+  "main": "./out/main/index.js",
+  "author": "minaringk",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dist": "npm run typecheck && npm test && npm run build && electron-builder --mac dmg --arm64",
+    "smoke": "electron-vite build && RELAY_SMOKE=1 RELAY_SMOKE_DIR=\"$TMPDIR/relay-smoke\" RELAY_SMOKE_JS=scripts/smoke/m3.js electron .",
+    "real-cli": "electron-vite build && RELAY_REAL=1 RELAY_SMOKE=1 RELAY_SMOKE_DIR=\"${TMPDIR:-/tmp}/relay-real-cli\" RELAY_SMOKE_JS=scripts/smoke/real_cli.js electron ."
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "build": {
+    "appId": "dev.relaydesk.app",
+    "productName": "AI Relay Desk",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": null,
+      "hardenedRuntime": false
+    },
+    "dmg": {
+      "artifactName": "${productName}-${version}-${arch}.dmg"
+    }
+  }
+}

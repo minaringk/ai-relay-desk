@@ -1,0 +1,147 @@
+// 렌더러용 타입 있는 IPC 클라이언트 (Node 접근 없음 — preload가 노출한 window.api만 사용)
+import type { ChatMessage, RunResult, Settings, StreamEvent, ProviderError } from '@core/types'
+import type { PriceTable } from '@core/pricing'
+
+export interface ProviderStatus {
+  id: string
+  type: string
+  label: string
+  brand: string
+  enabled: boolean
+  baseUrl?: string
+  models: string[]
+  hasKey: boolean
+  needsKey: 'required' | 'optional' | 'none'
+  available: boolean
+  reason?: string
+  cliPath?: string
+  cliVersion?: string
+  cliArgs?: string
+  cliLoggedIn?: boolean
+  cliLogin?: string
+}
+
+export type ChatEvent =
+  | { chatId: string; type: 'stream'; event: StreamEvent }
+  | { chatId: string; type: 'done'; result: RunResult }
+  | { chatId: string; type: 'error'; error: ProviderError }
+
+interface Bridge {
+  invoke(channel: string, ...args: unknown[]): Promise<unknown>
+  on(channel: string, cb: (payload: unknown) => void): () => void
+}
+
+const bridge = (window as unknown as { api: Bridge }).api
+const call = <T,>(channel: string, ...args: unknown[]) => bridge.invoke(channel, ...args) as Promise<T>
+
+export const api = {
+  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'explorer:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
+  settings: {
+    get: () => call<Settings>('settings:get'),
+    set: (s: Settings) => call<Settings>('settings:set', s)
+  },
+  prices: {
+    get: () => call<PriceTable>('prices:get'),
+    set: (t: PriceTable) => call<void>('prices:set', t)
+  },
+  secrets: {
+    available: () => call<boolean>('secrets:available'),
+    set: (providerId: string, key: string) => call<boolean>('secrets:set', providerId, key),
+    delete: (providerId: string) => call<boolean>('secrets:delete', providerId)
+  },
+  providers: {
+    status: () => call<ProviderStatus[]>('providers:status'),
+    test: (id: string) => call<{ ok: boolean; models?: string[]; error?: string; reply?: string; seconds?: number }>('providers:test', id)
+  },
+  chat: {
+    send: (chatId: string, ref: string, messages: ChatMessage[], system?: string) => call<void>('chat:send', chatId, ref, messages, system),
+    stop: (chatId: string) => call<void>('chat:stop', chatId)
+  },
+  detectCli: () => call<Record<string, { path?: string; version?: string }>>('cli:detect'),
+  pickFolder: () => call<string | undefined>('dialog:pickFolder')
+}
+
+// ---------- 작업 ----------
+import type { Task, TaskConfig, TimelineItem, RoleName } from '@core/types'
+import type { EngineEvent } from '@core/engine'
+
+export type TaskWithRun = Task & { running: boolean }
+export interface UsageRow {
+  model: string
+  input: number
+  output: number
+  calls: number
+  cost?: number
+}
+export interface ApprovalRequest {
+  id: string
+  taskId: string
+  command: string
+  cwd: string
+}
+export type { EngineEvent }
+
+export const tasks = {
+  list: () => call<TaskWithRun[]>('tasks:list'),
+  get: (id: string) => call<{ task: TaskWithRun; items: TimelineItem[]; usage: UsageRow[]; cost: number } | undefined>('tasks:get', id),
+  validate: (config: TaskConfig, workdir?: string) => call<{ errors: string[]; warnings: string[] }>('tasks:validate', config, workdir),
+  create: (input: { title?: string; goal: string; workdir?: string; config: TaskConfig }) => call<Task>('tasks:create', input),
+  send: (id: string, text: string) => call<void>('tasks:send', id, text),
+  stop: (id: string) => call<void>('tasks:stop', id),
+  handoff: (id: string, role?: RoleName) => call<void>('tasks:handoff', id, role),
+  remove: (id: string) => call<void>('tasks:delete', id),
+  setLedger: (id: string, ledger: string) => call<void>('tasks:setLedger', id, ledger),
+  rename: (id: string, title: string) => call<void>('tasks:rename', id, title),
+  respondApproval: (id: string, ok: boolean) => call<void>('approval:respond', id, ok)
+}
+
+export const usage = {
+  summary: (filter: { since?: number; taskId?: string } = {}) => call<(UsageRow & { cost: number })[]>('usage:summary', filter),
+  daily: (since: number) => call<{ day: string; tokens: number; cost: number }[]>('usage:daily', since)
+}
+
+// ---------- 탐색기 ----------
+import type { ExplorerItem, ExplorerMessage, ExplorerQuery, ExplorerRow, ExplorerSource, ExplorerWarning } from '@core/explorer/types'
+
+export interface ExplorerStatus {
+  enabled: ExplorerSource[]
+  orcaInstalled: boolean
+  roots: Record<string, string>
+  lastRefresh: number
+  refreshing: boolean
+  warnings: ExplorerWarning[]
+  counts: Record<ExplorerSource, number>
+}
+export interface GitStatus {
+  path: string
+  branch?: string
+  upstream?: string
+  ahead: number
+  behind: number
+  staged: number
+  modified: number
+  untracked: number
+  conflicted: number
+  files: string[]
+}
+export type ExplorerEvent =
+  | { type: 'refresh-start'; sources: ExplorerSource[] }
+  | { type: 'progress'; source: ExplorerSource; done: number; total: number }
+  | { type: 'refreshed' }
+  | { type: 'updated'; source: ExplorerSource }
+
+export const explorer = {
+  status: () => call<ExplorerStatus>('explorer:status'),
+  list: (q: ExplorerQuery) => call<{ rows: ExplorerRow[]; projects: { key: string; count: number; last: number }[] }>('explorer:list', q),
+  refresh: () => call<ExplorerStatus>('explorer:refresh'),
+  messages: (id: string) => call<{ item: ExplorerItem; messages: ExplorerMessage[]; note?: string }>('explorer:messages', id),
+  gitStatus: (id: string) => call<GitStatus>('explorer:gitStatus', id),
+  openOriginal: (id: string) => call<string>('explorer:openOriginal', id),
+  openFolder: (id: string, how: 'finder' | 'editor' | 'terminal') => call<void>('explorer:openFolder', id, how),
+  takeover: (input: { id: string; flow: 'relay' | 'crosscheck'; workerChain: string[]; reviewerChain?: string[]; instruction: string; workdir?: string }) => call<Task>('explorer:takeover', input),
+  clearCache: () => call<ExplorerStatus>('explorer:clearCache')
+}
+
+export function errMsg(e: unknown): string {
+  return (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}

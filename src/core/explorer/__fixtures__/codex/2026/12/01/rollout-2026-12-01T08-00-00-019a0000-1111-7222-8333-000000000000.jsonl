@@ -1,0 +1,4 @@
+{"id":"019a0000-1111-7222-8333-000000000000","timestamp":"2026-12-01T08:00:00Z","instructions":""}
+{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}
+{"type":"message","role":"user","content":[{"type":"input_text","text":"예전 형식 질문"}]}
+{"type":"message","role":"assistant","content":[{"type":"output_text","text":"예전 형식 답"}]}

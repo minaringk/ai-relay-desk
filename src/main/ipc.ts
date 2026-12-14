@@ -1,0 +1,218 @@
+import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { FaultRule } from '../core/providers/faults'
+import { validateTaskConfig } from '../core/engine'
+import { redactSecrets } from '../core/explorer/redact'
+import { agyQuotaFamily } from '../core/quota'
+import { estimateCost } from '../core/pricing'
+import type { ChatMessage, RoleName, Settings, TaskConfig } from '../core/types'
+import type { EngineHost } from './engineHost'
+import type { ExplorerHost, TakeoverInput } from './explorerHost'
+import type { ExplorerQuery } from '../core/explorer/types'
+import { parseModelRef } from '../core/types'
+import type { Services } from './services'
+
+function broadcast(channel: string, payload: unknown): void {
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload)
+}
+
+export function registerIpc(s: Services): void {
+  ipcMain.handle('app:ping', () => 'pong')
+
+  // ---------- 설정 ----------
+  ipcMain.handle('settings:get', () => s.settings.get())
+  ipcMain.handle('settings:set', (_e, next: Settings) => {
+    const r = s.settings.set(next)
+    s.invalidate()
+    for (const fn of s.settingsListeners) fn()
+    return r
+  })
+  ipcMain.handle('prices:get', () => s.prices.get())
+  ipcMain.handle('prices:set', (_e, t) => s.prices.set(t))
+
+  // ---------- 키 (렌더러 → 메인 단방향. 키 값은 절대 렌더러로 돌려보내지 않음) ----------
+  ipcMain.handle('secrets:available', () => s.secrets.available())
+  ipcMain.handle('secrets:set', (_e, providerId: string, key: string) => {
+    s.secrets.set(providerId, key)
+    s.invalidate(providerId)
+    return true
+  })
+  ipcMain.handle('secrets:delete', (_e, providerId: string) => {
+    s.secrets.delete(providerId)
+    s.invalidate(providerId)
+    return true
+  })
+
+  // ---------- 프로바이더 ----------
+  ipcMain.handle('providers:status', () => s.status())
+  ipcMain.handle('providers:test', async (_e, providerId: string, model?: string) => {
+    const p = s.getProvider(providerId)
+    if (!p) return { ok: false, error: s.status().find((x) => x.id === providerId)?.reason ?? '사용 불가' }
+    if (p.kind === 'cli') {
+      // CLI는 모델 목록 API가 없으므로 짧은 실제 호출로 로그인·플랜까지 확인 (구독 사용량을 조금 씀)
+      const t0 = Date.now()
+      const ping = (m: string) => p.run({ model: m, messages: [{ role: 'user', content: 'Reply with exactly: OK' }] }, () => {}, AbortSignal.timeout(180_000))
+      let r = await ping(model ?? 'default')
+      let note = ''
+      // agy는 모델군별 한도: 기본(Gemini) 모델 한도가 소진됐으면 Claude/GPT 모델로 다시 확인
+      if (r.error?.kind === 'quota' && s.config(providerId)?.type === 'cli-antigravity' && !model) {
+        const alt = (await p.listModels()).map((m) => m.id).find((id) => agyQuotaFamily(id) === 'claude-gpt')
+        if (alt) {
+          const r2 = await ping(alt)
+          if (!r2.error) {
+            note = ` · Gemini 모델 한도 소진, ${alt}로 확인`
+            r = r2
+          }
+        }
+      }
+      const sec = ((Date.now() - t0) / 1000).toFixed(1)
+      // 모델 목록을 주는 CLI(agy models)는 목록을 설정에 반영 — 쿼터가 없어도 목록은 갱신
+      const models = (await p.listModels()).map((m) => m.id)
+      const st = s.settings.get()
+      if (models.length > 1) s.settings.set({ ...st, providers: st.providers.map((c) => (c.id === providerId ? { ...c, models } : c)) })
+      await s.detectClis().catch(() => undefined)
+      return r.error
+        ? { ok: false, models, error: `[${r.error.kind}] ${redactSecrets(r.error.message).slice(0, 500)} (${sec}s)` }
+        : { ok: true, models, reply: r.text.slice(0, 80) + note, seconds: Number(sec) }
+    }
+    try {
+      const models = (await p.listModels()).map((m) => m.id)
+      if (models.length) {
+        const st = s.settings.get()
+        s.settings.set({ ...st, providers: st.providers.map((c) => (c.id === providerId ? { ...c, models } : c)) })
+      }
+      return { ok: true, models }
+    } catch (e) {
+      const err = e as { kind?: string; message?: string }
+      return { ok: false, error: `${err.kind ? `[${err.kind}] ` : ''}${err.message ?? String(e)}` }
+    }
+  })
+
+  ipcMain.handle('cli:detect', () => s.detectClis())
+
+  // ---------- 단일 채팅 ----------
+  const chats = new Map<string, AbortController>()
+  ipcMain.handle('chat:send', (_e, chatId: string, ref: string, messages: ChatMessage[], system?: string) => {
+    const { providerId, model } = parseModelRef(ref)
+    const p = s.getProvider(providerId)
+    if (!p) {
+      broadcast('chat:event', { chatId, type: 'error', error: { kind: 'auth', message: `프로바이더 '${providerId}' 사용 불가` } })
+      return
+    }
+    const ac = new AbortController()
+    chats.set(chatId, ac)
+    void p
+      .run({ model, messages, system }, (ev) => broadcast('chat:event', { chatId, type: 'stream', event: ev }), ac.signal)
+      .then((r) => broadcast('chat:event', { chatId, type: 'done', result: r }))
+      .catch((e) => broadcast('chat:event', { chatId, type: 'error', error: { kind: 'other', message: String(e) } }))
+      .finally(() => chats.delete(chatId))
+  })
+  ipcMain.handle('chat:stop', (_e, chatId: string) => chats.get(chatId)?.abort())
+
+  // ---------- 기타 ----------
+  ipcMain.handle('dialog:pickFolder', async () => {
+    const r = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
+    return r.canceled ? undefined : r.filePaths[0]
+  })
+}
+
+
+// ---------- 작업 (엔진) ----------
+
+export function registerTaskIpc(s: Services, host: EngineHost): void {
+  const { engine, store } = host
+  ipcMain.handle('tasks:list', () => store.listTasks().map((t) => ({ ...t, running: engine.isRunning(t.id) })))
+  ipcMain.handle('tasks:get', (_e, id: string) => {
+    const task = store.getTask(id)
+    if (!task) return undefined
+    const prices = s.prices.get()
+    const usage = store.usageSummary({ taskId: id })
+    const cost = usage.reduce((sum, u) => sum + estimateCost(prices, u.model, u.input, u.output), 0)
+    return { task: { ...task, running: engine.isRunning(id) }, items: store.listItems(id), usage, cost }
+  })
+  ipcMain.handle('tasks:validate', (_e, config: TaskConfig, workdir?: string) => validateTaskConfig(config, workdir))
+  ipcMain.handle('tasks:create', (_e, input: { title?: string; goal: string; workdir?: string; config: TaskConfig }) => {
+    const v = validateTaskConfig(input.config, input.workdir)
+    if (v.errors.length) throw new Error(v.errors.join('\n'))
+    return engine.createTask(input)
+  })
+  ipcMain.handle('tasks:send', (_e, id: string, text: string) => {
+    void engine.send(id, text).catch((err) => console.error('[engine]', err))
+  })
+  ipcMain.handle('tasks:stop', (_e, id: string) => engine.stop(id))
+  ipcMain.handle('tasks:handoff', (_e, id: string, role: RoleName = 'worker') => engine.requestHandoff(id, role))
+  ipcMain.handle('tasks:delete', (_e, id: string) => {
+    engine.stop(id)
+    store.deleteTask(id)
+  })
+  ipcMain.handle('tasks:setLedger', (_e, id: string, ledger: string) => {
+    const t = store.updateTask(id, { ledger })
+    broadcast('engine:event', { type: 'task', task: t })
+  })
+  ipcMain.handle('tasks:rename', (_e, id: string, title: string) => {
+    const t = store.updateTask(id, { title })
+    broadcast('engine:event', { type: 'task', task: t })
+  })
+  ipcMain.handle('approval:respond', (_e, id: string, ok: boolean) => host.respondApproval(id, ok))
+
+  ipcMain.handle('usage:summary', (_e, filter: { since?: number; taskId?: string } = {}) => {
+    const prices = s.prices.get()
+    return store.usageSummary(filter).map((u) => ({ ...u, cost: estimateCost(prices, u.model, u.input, u.output) }))
+  })
+  ipcMain.handle('usage:daily', (_e, since: number) => {
+    const prices = s.prices.get()
+    const days = new Map<string, { day: string; tokens: number; cost: number }>()
+    for (const u of store.listUsage({ since })) {
+      const day = new Date(u.createdAt).toISOString().slice(0, 10)
+      const d = days.get(day) ?? { day, tokens: 0, cost: 0 }
+      d.tokens += u.input + u.output
+      d.cost += estimateCost(prices, u.model, u.input, u.output)
+      days.set(day, d)
+    }
+    return [...days.values()].sort((a, b) => a.day.localeCompare(b.day))
+  })
+}
+
+// ---------- 세션·워크트리 탐색기 ----------
+export function registerExplorerIpc(s: Services, ex: ExplorerHost): void {
+  ipcMain.handle('explorer:status', () => ex.status())
+  ipcMain.handle('explorer:list', (_e, q: ExplorerQuery) => ex.list(q ?? {}))
+  ipcMain.handle('explorer:refresh', () => ex.refresh().then(() => ex.status()))
+  ipcMain.handle('explorer:messages', (_e, id: string) => ex.messages(id))
+  ipcMain.handle('explorer:gitStatus', (_e, id: string) => ex.gitStatus(id))
+  ipcMain.handle('explorer:openOriginal', (_e, id: string) => ex.openOriginal(id))
+  ipcMain.handle('explorer:openFolder', (_e, id: string, how: 'finder' | 'editor' | 'terminal') => ex.openFolder(id, how))
+  ipcMain.handle('explorer:takeover', (_e, input: TakeoverInput) => ex.takeover(input))
+  ipcMain.handle('explorer:clearCache', () => ex.clearCache().then(() => ex.status()))
+  s.settingsListeners.push(() => ex.startWatch())
+}
+
+// ---------- 실제 검증용 디버그 IPC (RELAY_REAL=1 또는 스모크 모드에서만 등록) ----------
+export function registerDebugIpc(s: Services): void {
+  if (process.env['RELAY_REAL'] !== '1' && !process.env['RELAY_SMOKE']) return
+  ipcMain.handle('debug:env', () => ({
+    real: process.env['RELAY_REAL'] === '1',
+    steps: (process.env['RELAY_REAL_STEPS'] ?? 'a,b,c,d,d2,e,g').split(','),
+    chats: process.env['RELAY_REAL_CHATS']?.split(',')
+  }))
+  ipcMain.handle('debug:setFaults', (_e, rules: FaultRule[]) => {
+    s.faults = rules.map((r) => ({ ...r }))
+    s.invalidate()
+  })
+  ipcMain.handle('debug:faults', () => s.faults)
+  // Tester loop용 임시 프로젝트: 덧셈 버그가 있는 sum.js + 실패하는 test.js (npm 없이 node만)
+  ipcMain.handle('debug:makeTesterDir', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'relay-tester-'))
+    writeFileSync(join(dir, 'sum.js'), 'module.exports = function sum(a, b) {\n  return a - b // 버그\n}\n')
+    writeFileSync(join(dir, 'test.js'), "const sum = require('./sum')\nconst assert = require('assert')\nassert.strictEqual(sum(2, 3), 5)\nassert.strictEqual(sum(-1, 1), 0)\nconsole.log('ok')\n")
+    return dir
+  })
+  ipcMain.handle('debug:makeTempDir', () => mkdtempSync(join(tmpdir(), 'relay-takeover-')))
+  ipcMain.handle('debug:readFile', (_e, p: string) => {
+    // 임시 폴더 안의 파일만
+    if (!p.startsWith(tmpdir()) && !p.startsWith('/private' + tmpdir()) && !p.startsWith('/var/folders/')) throw new Error('임시 폴더만 읽을 수 있습니다')
+    return readFileSync(p, 'utf8')
+  })
+}

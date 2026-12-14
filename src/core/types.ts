@@ -1,0 +1,199 @@
+// 프로바이더 공통 인터페이스 및 앱 전역 타입 (렌더러/메인/테스트 공용, Node 의존 없음)
+import type { ExplorerSettings } from './explorer/types'
+
+export type ErrorKind = 'quota' | 'rate_limit' | 'context_overflow' | 'auth' | 'network' | 'other'
+
+export interface ProviderError {
+  kind: ErrorKind
+  message: string
+  status?: number
+  /** rate_limit 시 서버가 알려준 대기 시간 */
+  retryAfterMs?: number
+}
+
+export interface ModelInfo {
+  id: string
+  label?: string
+}
+
+export interface ChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export interface RunRequest {
+  model: string
+  system?: string
+  messages: ChatMessage[]
+  maxTokens?: number
+  temperature?: number
+  /** CLI 프로바이더의 작업 폴더 */
+  cwd?: string
+}
+
+export type StreamEvent = { type: 'text'; delta: string } | { type: 'status'; message: string }
+
+export interface Usage {
+  input: number
+  output: number
+}
+
+export interface RunResult {
+  text: string
+  usage: Usage
+  stopReason: string
+  error?: ProviderError
+}
+
+export interface Provider {
+  id: string
+  label: string
+  kind: 'api' | 'cli'
+  listModels(): Promise<ModelInfo[]>
+  run(req: RunRequest, onEvent: (e: StreamEvent) => void, signal: AbortSignal): Promise<RunResult>
+}
+
+// ---------- 설정 ----------
+
+export type ProviderType =
+  | 'anthropic'
+  | 'openai'
+  | 'gemini'
+  | 'openai-compat'
+  | 'cli-claude'
+  | 'cli-codex'
+  | 'cli-gemini'
+  | 'cli-antigravity'
+  | 'mock'
+
+export interface ProviderConfig {
+  /** 모델 참조에 쓰이는 고유 id (예: "anthropic", "ollama") */
+  id: string
+  type: ProviderType
+  label: string
+  enabled: boolean
+  baseUrl?: string
+  /** 목록 API 실패 시/수동 지정 모델 */
+  models?: string[]
+  /** CLI 전용: 추가 인자 (예: --skip-trust) */
+  cliArgs?: string
+  /** mock 전용: N번째 호출(1부터)에서 에러 주입 */
+  mockFailAt?: { call: number; kind: ErrorKind }[]
+}
+
+export interface BudgetSettings {
+  /** 작업 전체 토큰 상한 (0=무제한). 도달 시 작업 중지 */
+  taskMaxTokens: number
+  /** 작업 전체 달러 상한 (0=무제한). 도달 시 작업 중지 */
+  taskMaxUsd: number
+  /** 작업 내 모델 하나당 토큰 상한 (0=무제한). 도달 시 다음 모델로 인계 */
+  perModelMaxTokens: number
+}
+
+export interface Settings {
+  providers: ProviderConfig[]
+  budget: BudgetSettings
+  /** "providerId:model" 목록 */
+  defaultChain: string[]
+  autoApproveCommands: boolean
+  /** 인계 시 넘길 최근 메시지 수 */
+  handoffRecentMessages: number
+  /** rate_limit 재시도 횟수 (스펙: 2) */
+  rateLimitRetries: number
+  /** quota로 인계할 때 같은 프로바이더(계정)의 다음 모델은 건너뜀 (예: Claude 구독 한도) */
+  skipSameProviderOnQuota: boolean
+  /** 세션·워크트리 탐색기 */
+  explorer: ExplorerSettings
+  /** 첫 실행 안내: API 키가 없어 CLI 로그인 프로바이더를 기본 체인으로 제안한 기록 */
+  onboarding?: { cliChainSuggested?: string[]; dismissed?: boolean }
+}
+
+/** 모델 참조 "providerId:model" (model에 ':'가 있어도 첫 ':' 기준 분리) */
+export interface ModelRef {
+  providerId: string
+  model: string
+}
+
+export function parseModelRef(ref: string): ModelRef {
+  const i = ref.indexOf(':')
+  if (i < 0) return { providerId: ref, model: '' }
+  return { providerId: ref.slice(0, i), model: ref.slice(i + 1) }
+}
+
+export function formatModelRef(r: ModelRef): string {
+  return `${r.providerId}:${r.model}`
+}
+
+// ---------- 작업 / 타임라인 ----------
+
+export type FlowType = 'relay' | 'crosscheck' | 'tester' | 'panel'
+export type RoleName = 'worker' | 'reviewer' | 'tester' | 'judge'
+
+export interface RoleConfig {
+  /** 첫 번째가 주 모델, 나머지는 폴백 체인 */
+  chain: string[]
+  systemPrompt?: string
+}
+
+export interface TaskConfig {
+  flow: FlowType
+  roles: Partial<Record<RoleName, RoleConfig>>
+  /** panel: 병렬로 질문할 모델들 */
+  panelModels?: string[]
+  /** crosscheck / tester 최대 반복 */
+  maxRounds?: number
+  /** tester: 검증 명령 */
+  verifyCommand?: string
+}
+
+export type TaskStatus = 'idle' | 'running' | 'done' | 'error' | 'stopped'
+
+export interface Task {
+  id: string
+  title: string
+  goal: string
+  workdir?: string
+  config: TaskConfig
+  ledger: string
+  status: TaskStatus
+  /** 역할별 현재 폴백 체인 위치 (인계될 때마다 증가) */
+  active: Partial<Record<RoleName, number>>
+  /** 인계 후 새 모델의 첫 호출에 붙일 인계 정보 (실행 사이에도 유지) */
+  pending?: Partial<Record<RoleName, PendingHandoff>>
+  createdAt: number
+  updatedAt: number
+}
+
+export type TimelineKind = 'user' | 'assistant' | 'handoff' | 'system' | 'error' | 'command' | 'import'
+
+export interface TimelineItem {
+  id: string
+  taskId: string
+  kind: TimelineKind
+  /** assistant: 모델 참조 */
+  model?: string
+  role?: RoleName
+  content: string
+  /** handoff 등 부가 정보 */
+  meta?: Record<string, unknown>
+  createdAt: number
+}
+
+export interface UsageRecord {
+  id: string
+  taskId?: string
+  model: string
+  input: number
+  output: number
+  createdAt: number
+}
+
+export type HandoffReason = ErrorKind | 'manual' | 'budget' | 'import'
+
+export interface PendingHandoff {
+  from: string
+  to: string
+  reason: HandoffReason
+  /** 이전 모델이 Ledger를 갱신하지 못해 새 모델이 요약부터 해야 함 */
+  needsSummary: boolean
+}

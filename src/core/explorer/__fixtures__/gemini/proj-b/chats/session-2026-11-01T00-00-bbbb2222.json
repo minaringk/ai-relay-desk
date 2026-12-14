@@ -1,0 +1,1 @@
+{"sessionId":"bbbb2222-0000-0000-0000-000000000002","startTime":"2026-11-01T00:00:00Z","lastUpdated":"2026-11-01T00:10:00Z","messages":[{"id":"x1","timestamp":"2026-11-01T00:00:00Z","type":"user","content":"예전 json 형식"},{"id":"x2","timestamp":"2026-11-01T00:00:03Z","type":"gemini","content":"응답","model":"gemini-2.5-flash"}]}

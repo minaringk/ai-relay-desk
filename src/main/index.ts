@@ -1,7 +1,8 @@
 import { app, BrowserWindow, shell } from 'electron'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { registerIpc } from './ipc'
+import { EngineHost } from './engineHost'
+import { registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
 
 function createWindow(): void {
@@ -47,6 +48,10 @@ function runSmoke(win: BrowserWindow): void {
         : `(async () => ({ text: document.body.innerText.slice(0, 400), hasApi: typeof window.api === 'object', hasRequire: typeof require !== 'undefined', ping: await window.api.ping() }))()`
       const result = await win.webContents.executeJavaScript(script)
       console.log('SMOKE_RESULT ' + JSON.stringify(result))
+      if (process.env['RELAY_SMOKE_SHOT']) {
+        const img = await win.webContents.capturePage()
+        writeFileSync(process.env['RELAY_SMOKE_SHOT'], img.toPNG())
+      }
     } catch (e) {
       console.log('SMOKE_ERROR ' + String(e))
     }
@@ -60,6 +65,7 @@ if (process.env['RELAY_SMOKE_DIR']) app.setPath('userData', process.env['RELAY_S
 app.whenReady().then(() => {
   const services = new Services()
   registerIpc(services)
+  registerTaskIpc(services, new EngineHost(services))
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

@@ -17,7 +17,7 @@ export function modelColor(ref: string | undefined, providers: ProviderStatus[])
   if (brand !== '호환' && brand !== 'Mock') return base
   let h = 0
   for (const c of ref) h = (h * 31 + c.charCodeAt(0)) % 360
-  return `hsl(${h} 55% 55%)`
+  return `hsl(${h} 50% 40%)`
 }
 
 export function modelLabel(ref: string | undefined): string {

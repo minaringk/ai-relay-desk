@@ -1,0 +1,266 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { RoleName, TimelineItem } from '@core/types'
+import { REASON_LABEL } from '@core/prompts'
+import { api, tasks, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
+import { Markdown } from '../components/Markdown'
+import { fmtTokens, modelColor, modelLabel } from '../util'
+
+const FLOW_LABEL = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester loop', panel: 'Panel' }
+const STATUS_LABEL = { idle: '대기', running: '실행 중', done: '완료', error: '오류', stopped: '중지됨' }
+const ROLE_LABEL: Record<RoleName, string> = { worker: 'WORKER', reviewer: 'REVIEWER', tester: 'TESTER', judge: 'JUDGE' }
+
+export function TaskView({ taskId, providers, onDeleted }: { taskId: string; providers: ProviderStatus[]; onDeleted: () => void }) {
+  const [task, setTask] = useState<TaskWithRun | null>(null)
+  const [items, setItems] = useState<TimelineItem[]>([])
+  const [usage, setUsage] = useState<{ rows: UsageRow[]; cost: number }>({ rows: [], cost: 0 })
+  const [input, setInput] = useState('')
+  const [editLedger, setEditLedger] = useState<string | null>(null)
+  const [handoffRole, setHandoffRole] = useState<RoleName>('worker')
+  const endRef = useRef<HTMLDivElement>(null)
+  const stick = useRef(true)
+
+  const load = useCallback(async () => {
+    const r = await tasks.get(taskId)
+    if (!r) return
+    setTask(r.task)
+    setItems(r.items)
+    setUsage({ rows: r.usage, cost: r.cost })
+  }, [taskId])
+
+  useEffect(() => {
+    setTask(null)
+    setItems([])
+    setEditLedger(null)
+    void load()
+  }, [load])
+
+  useEffect(() => {
+    return api.on<EngineEvent>('engine:event', (e) => {
+      if (e.type === 'task') {
+        if (e.task.id !== taskId) return
+        setTask({ ...e.task, running: e.task.status === 'running' })
+        if (e.task.status !== 'running') void load()
+        return
+      }
+      if (e.type === 'item') {
+        if (e.item.taskId === taskId) setItems((xs) => [...xs, e.item])
+        return
+      }
+      if (e.taskId !== taskId) return
+      setItems((xs) =>
+        xs.map((i) => {
+          if (i.id !== e.itemId) return i
+          if (e.type === 'delta') return { ...i, content: i.content + e.delta }
+          return { ...i, content: e.content ?? i.content, meta: e.meta ?? i.meta }
+        })
+      )
+    })
+  }, [taskId, load])
+
+  useEffect(() => {
+    if (stick.current) endRef.current?.scrollIntoView({ block: 'end' })
+  }, [items])
+
+  if (!task) return <div className="pad muted">불러오는 중…</div>
+  const running = task.status === 'running'
+  const roles = (Object.keys(task.config.roles) as RoleName[]).filter((r) => task.config.roles[r]?.chain.length)
+  const canHandoff = roles.some((r) => (task.config.roles[r]?.chain.length ?? 0) > (task.active[r] ?? 0) + 1)
+
+  const send = async () => {
+    const text = input.trim()
+    if (!text || running) return
+    setInput('')
+    stick.current = true
+    await tasks.send(taskId, text)
+  }
+
+  return (
+    <div className="task-view">
+      <header className="page-head" style={{ flexWrap: 'wrap', rowGap: 6 }}>
+        <h1 style={{ maxWidth: 380, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={task.title}>
+          {task.title}
+        </h1>
+        <span className="tag">{FLOW_LABEL[task.config.flow]}</span>
+        <span className={`status-pill ${task.status}`}>{STATUS_LABEL[task.status]}</span>
+        <span className="muted small" title={usage.rows.map((u) => `${u.model}: in ${u.input} / out ${u.output}`).join('\n')}>
+          {fmtTokens(usage.rows.reduce((s, u) => s + u.input + u.output, 0))} 토큰 · ${usage.cost.toFixed(4)}
+        </span>
+        <div style={{ flex: 1 }} />
+        {roles.length > 1 && (
+          <select value={handoffRole} onChange={(e) => setHandoffRole(e.target.value as RoleName)}>
+            {roles.map((r) => (
+              <option key={r} value={r}>
+                {ROLE_LABEL[r]}
+              </option>
+            ))}
+          </select>
+        )}
+        <button className="btn" disabled={!canHandoff} title="현재 모델의 Ledger를 정리한 뒤 폴백 체인의 다음 모델로 넘깁니다" onClick={() => tasks.handoff(taskId, handoffRole)}>
+          ⇄ 다른 AI로 넘기기
+        </button>
+        {running && (
+          <button className="btn danger" onClick={() => tasks.stop(taskId)}>
+            중지
+          </button>
+        )}
+        <button
+          className="btn ghost"
+          onClick={async () => {
+            await tasks.remove(taskId)
+            onDeleted()
+          }}
+        >
+          삭제
+        </button>
+        <div style={{ flexBasis: '100%' }} />
+        {roles.map((r) => (
+          <div className="chain-strip" key={r}>
+            <span className="role-tag">{ROLE_LABEL[r]}</span>
+            {task.config.roles[r]!.chain.map((ref, i) => {
+              const idx = task.active[r] ?? 0
+              const c = modelColor(ref, providers)
+              return (
+                <span key={i} className={`chip ${i === idx ? 'active' : ''} ${i < idx ? 'spent' : ''}`} style={i === idx ? { background: c } : { borderColor: c }}>
+                  {modelLabel(ref)}
+                </span>
+              )
+            })}
+          </div>
+        ))}
+        {task.config.flow === 'panel' && (
+          <div className="chain-strip">
+            <span className="role-tag">PANEL</span>
+            {task.config.panelModels?.map((ref) => (
+              <span key={ref} className="chip" style={{ borderColor: modelColor(ref, providers) }}>
+                {modelLabel(ref)}
+              </span>
+            ))}
+          </div>
+        )}
+      </header>
+      <div className="task-body">
+        <div className="task-main">
+          <div
+            className="timeline scroll"
+            onScroll={(e) => {
+              const el = e.currentTarget
+              stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+            }}
+          >
+            {items.length === 0 && <div className="empty">아래 입력창에 지시를 입력해 시작하세요.</div>}
+            {items.map((it) => (
+              <TimelineEntry key={it.id} item={it} providers={providers} />
+            ))}
+            <div ref={endRef} />
+          </div>
+          <div className="composer">
+            <textarea
+              rows={3}
+              placeholder={running ? '실행 중… (중지하거나 완료를 기다리세요)' : '다음 지시 (⌘+Enter 전송)'}
+              value={input}
+              disabled={running}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send()
+              }}
+            />
+            <button className="btn primary" disabled={running || !input.trim()} onClick={send}>
+              전송
+            </button>
+          </div>
+        </div>
+        <aside className="ledger-panel">
+          <header>
+            <strong>Task Ledger</strong>
+            {editLedger === null ? (
+              <button className="btn small ghost" disabled={running} onClick={() => setEditLedger(task.ledger)}>
+                편집
+              </button>
+            ) : (
+              <div className="row">
+                <button className="btn small ghost" onClick={() => setEditLedger(null)}>
+                  취소
+                </button>
+                <button
+                  className="btn small primary"
+                  onClick={async () => {
+                    await tasks.setLedger(taskId, editLedger)
+                    setEditLedger(null)
+                  }}
+                >
+                  저장
+                </button>
+              </div>
+            )}
+          </header>
+          {editLedger === null ? (
+            <div className="ledger-body">
+              {task.workdir && <div className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }}>📁 {task.workdir}</div>}
+              <Markdown text={task.ledger} />
+            </div>
+          ) : (
+            <textarea className="mono" value={editLedger} onChange={(e) => setEditLedger(e.target.value)} />
+          )}
+        </aside>
+      </div>
+    </div>
+  )
+}
+
+function TimelineEntry({ item, providers }: { item: TimelineItem; providers: ProviderStatus[] }) {
+  const meta = item.meta ?? {}
+  switch (item.kind) {
+    case 'user':
+      return (
+        <div className="bubble user">
+          <Markdown text={item.content} />
+        </div>
+      )
+    case 'handoff': {
+      const reason = meta.reason as keyof typeof REASON_LABEL | undefined
+      return (
+        <div className="event handoff" title={meta.ledgerUpdatedBy === 'from' ? '이전 모델이 Ledger를 갱신함' : '새 모델이 요약부터 수행'}>
+          ⇄ 인계 · {meta.role ? `${String(meta.role).toUpperCase()} · ` : ''}
+          <b>{modelLabel(meta.from as string)}</b> → <b>{meta.to ? modelLabel(meta.to as string) : '없음'}</b>
+          {reason ? ` · ${REASON_LABEL[reason]}` : ''}
+        </div>
+      )
+    }
+    case 'system':
+      return <div className="event">{item.content}</div>
+    case 'error':
+      return <div className="event error">⚠ {item.content}</div>
+    case 'command': {
+      const code = meta.code as number | undefined
+      return <div className={`command ${code === undefined ? '' : code === 0 ? 'ok' : 'fail'}`}>{item.content}</div>
+    }
+    case 'assistant': {
+      const c = modelColor(item.model, providers)
+      const usage = meta.usage as { input: number; output: number } | undefined
+      const streaming = !!meta.streaming
+      return (
+        <div className="bubble assistant" style={{ borderLeftColor: c }}>
+          <div className="bubble-head">
+            <span className="badge" style={{ background: c }}>
+              {modelLabel(item.model)}
+            </span>
+            {item.role && <span className="role-tag">{ROLE_LABEL[item.role]}</span>}
+            {!!meta.ledgerRefresh && <span className="tag">Ledger 정리</span>}
+            {!!meta.panel && <span className="tag">패널 답변</span>}
+            {!!meta.handoffPacket && <span className="tag">인계받아 이어서</span>}
+            {typeof meta.verdict === 'string' && <span className={`verdict ${meta.verdict}`}>{meta.verdict}</span>}
+            {!!meta.ledgerUpdated && <span className="tag">Ledger 갱신</span>}
+            {usage && (
+              <span className="muted small">
+                in {fmtTokens(usage.input)} · out {fmtTokens(usage.output)}
+              </span>
+            )}
+            {typeof meta.status === 'string' && streaming && <span className="muted small">{meta.status}</span>}
+          </div>
+          {item.content ? <Markdown text={item.content} /> : streaming ? <span className="typing">●●●</span> : null}
+          {!!meta.error && <div className="error-text">{(meta.error as { kind: string }).kind} 오류</div>}
+        </div>
+      )
+    }
+  }
+}

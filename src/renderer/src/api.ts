@@ -54,3 +54,42 @@ export const api = {
   },
   pickFolder: () => call<string | undefined>('dialog:pickFolder')
 }
+
+// ---------- 작업 ----------
+import type { Task, TaskConfig, TimelineItem, RoleName } from '@core/types'
+import type { EngineEvent } from '@core/engine'
+
+export type TaskWithRun = Task & { running: boolean }
+export interface UsageRow {
+  model: string
+  input: number
+  output: number
+  calls: number
+  cost?: number
+}
+export interface ApprovalRequest {
+  id: string
+  taskId: string
+  command: string
+  cwd: string
+}
+export type { EngineEvent }
+
+export const tasks = {
+  list: () => call<TaskWithRun[]>('tasks:list'),
+  get: (id: string) => call<{ task: TaskWithRun; items: TimelineItem[]; usage: UsageRow[]; cost: number } | undefined>('tasks:get', id),
+  validate: (config: TaskConfig, workdir?: string) => call<{ errors: string[]; warnings: string[] }>('tasks:validate', config, workdir),
+  create: (input: { title?: string; goal: string; workdir?: string; config: TaskConfig }) => call<Task>('tasks:create', input),
+  send: (id: string, text: string) => call<void>('tasks:send', id, text),
+  stop: (id: string) => call<void>('tasks:stop', id),
+  handoff: (id: string, role?: RoleName) => call<void>('tasks:handoff', id, role),
+  remove: (id: string) => call<void>('tasks:delete', id),
+  setLedger: (id: string, ledger: string) => call<void>('tasks:setLedger', id, ledger),
+  rename: (id: string, title: string) => call<void>('tasks:rename', id, title),
+  respondApproval: (id: string, ok: boolean) => call<void>('approval:respond', id, ok)
+}
+
+export const usage = {
+  summary: (filter: { since?: number; taskId?: string } = {}) => call<(UsageRow & { cost: number })[]>('usage:summary', filter),
+  daily: (since: number) => call<{ day: string; tokens: number; cost: number }[]>('usage:daily', since)
+}

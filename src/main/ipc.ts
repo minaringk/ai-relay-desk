@@ -1,5 +1,8 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
-import type { ChatMessage, Settings } from '../core/types'
+import { validateTaskConfig } from '../core/engine'
+import { estimateCost } from '../core/pricing'
+import type { ChatMessage, RoleName, Settings, TaskConfig } from '../core/types'
+import type { EngineHost } from './engineHost'
 import { parseModelRef } from '../core/types'
 import type { Services } from './services'
 
@@ -77,4 +80,60 @@ export function registerIpc(s: Services): void {
   })
 }
 
-export { broadcast }
+
+// ---------- 작업 (엔진) ----------
+
+export function registerTaskIpc(s: Services, host: EngineHost): void {
+  const { engine, store } = host
+  const brandOf = (pid: string) => s.status().find((p) => p.id === pid)?.brand
+  ipcMain.handle('tasks:list', () => store.listTasks().map((t) => ({ ...t, running: engine.isRunning(t.id) })))
+  ipcMain.handle('tasks:get', (_e, id: string) => {
+    const task = store.getTask(id)
+    if (!task) return undefined
+    const prices = s.prices.get()
+    const usage = store.usageSummary({ taskId: id })
+    const cost = usage.reduce((sum, u) => sum + estimateCost(prices, u.model, u.input, u.output), 0)
+    return { task: { ...task, running: engine.isRunning(id) }, items: store.listItems(id), usage, cost }
+  })
+  ipcMain.handle('tasks:validate', (_e, config: TaskConfig, workdir?: string) => validateTaskConfig(config, workdir, brandOf))
+  ipcMain.handle('tasks:create', (_e, input: { title?: string; goal: string; workdir?: string; config: TaskConfig }) => {
+    const v = validateTaskConfig(input.config, input.workdir, brandOf)
+    if (v.errors.length) throw new Error(v.errors.join('\n'))
+    return engine.createTask(input)
+  })
+  ipcMain.handle('tasks:send', (_e, id: string, text: string) => {
+    void engine.send(id, text).catch((err) => console.error('[engine]', err))
+  })
+  ipcMain.handle('tasks:stop', (_e, id: string) => engine.stop(id))
+  ipcMain.handle('tasks:handoff', (_e, id: string, role: RoleName = 'worker') => engine.requestHandoff(id, role))
+  ipcMain.handle('tasks:delete', (_e, id: string) => {
+    engine.stop(id)
+    store.deleteTask(id)
+  })
+  ipcMain.handle('tasks:setLedger', (_e, id: string, ledger: string) => {
+    const t = store.updateTask(id, { ledger })
+    broadcast('engine:event', { type: 'task', task: t })
+  })
+  ipcMain.handle('tasks:rename', (_e, id: string, title: string) => {
+    const t = store.updateTask(id, { title })
+    broadcast('engine:event', { type: 'task', task: t })
+  })
+  ipcMain.handle('approval:respond', (_e, id: string, ok: boolean) => host.respondApproval(id, ok))
+
+  ipcMain.handle('usage:summary', (_e, filter: { since?: number; taskId?: string } = {}) => {
+    const prices = s.prices.get()
+    return store.usageSummary(filter).map((u) => ({ ...u, cost: estimateCost(prices, u.model, u.input, u.output) }))
+  })
+  ipcMain.handle('usage:daily', (_e, since: number) => {
+    const prices = s.prices.get()
+    const days = new Map<string, { day: string; tokens: number; cost: number }>()
+    for (const u of store.listUsage({ since })) {
+      const day = new Date(u.createdAt).toISOString().slice(0, 10)
+      const d = days.get(day) ?? { day, tokens: 0, cost: 0 }
+      d.tokens += u.input + u.output
+      d.cost += estimateCost(prices, u.model, u.input, u.output)
+      days.set(day, d)
+    }
+    return [...days.values()].sort((a, b) => a.day.localeCompare(b.day))
+  })
+}

@@ -75,7 +75,9 @@ export class MockProvider implements Provider {
     // 역할별 그럴듯한 기본 응답 (앱 데모용)
     if (/REVIEWER/.test(sys)) return { text: call % 2 === 0 ? 'VERDICT: PASS\n문제 없음 (mock 리뷰)' : 'VERDICT: FAIL\n- 예외 처리 보강 필요 (mock 리뷰)' }
     if (/JUDGE/.test(sys)) return { text: `종합 답변 (mock judge)\n근거: [1] 응답 1의 핵심을 채택.` }
-    const firstLine = last.split('\n').find((l) => l.trim()) ?? ''
+    // 엔진이 보낸 메시지라면 "# 지금 할 일" 부분만 요약
+    const task = last.includes('# 지금 할 일') ? last.slice(last.lastIndexOf('# 지금 할 일') + '# 지금 할 일'.length) : last
+    const firstLine = task.split('\n').find((l) => l.trim()) ?? ''
     return {
       text: `[${this.id}:${req.model}] 응답 #${call}\n요청 요약: ${firstLine.slice(0, 80)}\n\n<ledger>\n## 완료\n- mock 응답 #${call} 작성\n</ledger>`
     }

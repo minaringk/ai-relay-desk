@@ -1,0 +1,582 @@
+// 오케스트레이션 엔진: Relay / Cross-check / Tester loop / Panel + 자동 인계(Handoff)
+// Electron·Node 의존 없음 — 모든 외부 동작은 EngineDeps로 주입 (테스트에서 MockProvider로 검증)
+import { isHandoffKind } from './errors'
+import { appendToSection, applyLedgerUpdate, emptyLedger, parseLedger } from './ledger'
+import { estimateCost, type PriceTable } from './pricing'
+import {
+  buildHandoffPacket,
+  buildSystemPrompt,
+  buildUserMessage,
+  INCOMING_SUMMARY_INSTRUCTION,
+  judgeInstruction,
+  LEDGER_REFRESH_INSTRUCTION,
+  parseVerdict,
+  REASON_LABEL,
+  reviewInstruction,
+  reviseInstruction,
+  testFailInstruction,
+  transcript
+} from './prompts'
+import type { Store } from './store'
+import {
+  parseModelRef,
+  type HandoffReason,
+  type PendingHandoff,
+  type Provider,
+  type ProviderError,
+  type RoleName,
+  type Settings,
+  type Task,
+  type TaskConfig,
+  type TimelineItem,
+  type TimelineKind
+} from './types'
+
+export type EngineEvent =
+  | { type: 'item'; item: TimelineItem }
+  | { type: 'item-update'; taskId: string; itemId: string; content?: string; meta?: Record<string, unknown> }
+  | { type: 'delta'; taskId: string; itemId: string; delta: string }
+  | { type: 'task'; task: Task }
+
+export interface CommandResult {
+  code: number
+  output: string
+}
+
+export interface EngineDeps {
+  store: Store
+  getProvider(providerId: string): Provider | undefined
+  getSettings(): Settings
+  getPrices(): PriceTable
+  emit(ev: EngineEvent): void
+  /** 셸 명령 실행 승인 요청 (UI 대화상자) */
+  approveCommand(req: { taskId: string; command: string; cwd: string }): Promise<boolean>
+  /** 작업 폴더 안에서 명령 실행 */
+  runCommand(command: string, cwd: string, signal: AbortSignal): Promise<CommandResult>
+  /** 작업 폴더의 `git diff --stat` (git 저장소가 아니면 빈 문자열) */
+  gitDiffStat(cwd: string): Promise<string>
+  sleep?(ms: number, signal: AbortSignal): Promise<void>
+  newId?(): string
+  now?(): number
+}
+
+export class StopError extends Error {}
+export class ChainExhaustedError extends Error {}
+export class CallFailedError extends Error {
+  constructor(public readonly error: ProviderError, public readonly model: string) {
+    super(`${model}: [${error.kind}] ${error.message}`)
+  }
+}
+
+interface RunState {
+  abort: AbortController
+  callAbort?: AbortController
+  /** 현재 진행 중인 호출의 역할 */
+  callRoleName?: RoleName
+  manualHandoff?: RoleName
+  /** 컨텍스트 초과 시 줄어드는 최근 메시지 수 */
+  recentN: number
+}
+
+interface InvokeResult {
+  ok: boolean
+  text: string
+  model: string
+  error?: ProviderError
+  itemId: string
+}
+
+const defaultSleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => {
+      clearTimeout(t)
+      resolve()
+    })
+  })
+
+export function chainFor(config: TaskConfig, role: RoleName): string[] {
+  return config.roles[role]?.chain.filter(Boolean) ?? []
+}
+
+/** 작업 설정 검증. errors는 실행 불가, warnings는 안내만. brandOf: providerId → 브랜드 */
+export function validateTaskConfig(
+  config: TaskConfig,
+  workdir: string | undefined,
+  brandOf?: (providerId: string) => string | undefined
+): { errors: string[]; warnings: string[] } {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const worker = chainFor(config, 'worker')
+  if (config.flow !== 'panel' && !worker.length) errors.push('Worker 모델을 하나 이상 선택하세요.')
+  if (config.flow === 'crosscheck') {
+    const reviewer = chainFor(config, 'reviewer')
+    if (!reviewer.length) errors.push('Cross-check에는 Reviewer 모델이 필요합니다.')
+    else if (brandOf && worker.length) {
+      const wb = brandOf(parseModelRef(worker[0]).providerId)
+      const rb = brandOf(parseModelRef(reviewer[0]).providerId)
+      if (wb && wb === rb) warnings.push(`Reviewer가 Worker와 같은 브랜드(${wb})입니다. 교차 검증 효과를 위해 다른 브랜드를 권장합니다.`)
+    }
+  }
+  if (config.flow === 'tester') {
+    if (!workdir) errors.push('Tester loop에는 작업 폴더가 필요합니다.')
+    if (!config.verifyCommand?.trim()) errors.push('Tester loop에는 검증 명령이 필요합니다.')
+  }
+  if (config.flow === 'panel') {
+    if ((config.panelModels?.length ?? 0) < 2) errors.push('Panel에는 모델이 2개 이상 필요합니다.')
+    if (!chainFor(config, 'judge').length) errors.push('Panel에는 Judge 모델이 필요합니다.')
+  }
+  return { errors, warnings }
+}
+
+export class Engine {
+  private runs = new Map<string, RunState>()
+  private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
+  private readonly newId: () => string
+  private readonly now: () => number
+
+  constructor(private deps: EngineDeps) {
+    this.sleep = deps.sleep ?? defaultSleep
+    this.newId = deps.newId ?? (() => crypto.randomUUID())
+    this.now = deps.now ?? (() => Date.now())
+  }
+
+  // ---------------- 공개 API ----------------
+
+  createTask(input: { title?: string; goal: string; workdir?: string; config: TaskConfig }): Task {
+    const t: Task = {
+      id: this.newId(),
+      title: input.title?.trim() || input.goal.trim().split('\n')[0].slice(0, 60),
+      goal: input.goal.trim(),
+      workdir: input.workdir || undefined,
+      config: input.config,
+      ledger: emptyLedger(input.goal),
+      status: 'idle',
+      active: {},
+      createdAt: this.now(),
+      updatedAt: this.now()
+    }
+    this.deps.store.createTask(t)
+    this.deps.emit({ type: 'task', task: t })
+    return t
+  }
+
+  isRunning(taskId: string): boolean {
+    return this.runs.has(taskId)
+  }
+
+  /** 사용자 입력을 받아 작업의 흐름을 실행 */
+  async send(taskId: string, text: string): Promise<void> {
+    if (this.runs.has(taskId)) throw new Error('이미 실행 중인 작업입니다.')
+    const task = this.mustTask(taskId)
+    const rs: RunState = { abort: new AbortController(), recentN: this.deps.getSettings().handoffRecentMessages || 8 }
+    this.runs.set(taskId, rs)
+    this.setTask(taskId, { status: 'running' })
+    this.addItem(taskId, 'user', text)
+    try {
+      switch (task.config.flow) {
+        case 'relay':
+          await this.callRole(rs, taskId, 'worker', text)
+          break
+        case 'crosscheck':
+          await this.crossCheck(rs, taskId, text)
+          break
+        case 'tester':
+          await this.testerLoop(rs, taskId, text)
+          break
+        case 'panel':
+          await this.panel(rs, taskId, text)
+          break
+      }
+      this.setTask(taskId, { status: 'done' })
+    } catch (e) {
+      if (e instanceof StopError) {
+        this.addItem(taskId, 'system', e.message || '중지됨')
+        this.setTask(taskId, { status: 'stopped' })
+      } else {
+        this.addItem(taskId, 'error', e instanceof Error ? e.message : String(e))
+        this.setTask(taskId, { status: 'error' })
+      }
+    } finally {
+      this.runs.delete(taskId)
+    }
+  }
+
+  stop(taskId: string): void {
+    const rs = this.runs.get(taskId)
+    if (!rs) return
+    rs.abort.abort()
+    rs.callAbort?.abort()
+  }
+
+  /** 사용자 수동 "다른 AI로 넘기기". 실행 중이면 현재 호출을 끊고 다음 모델이 이어받는다. */
+  async requestHandoff(taskId: string, role: RoleName = 'worker'): Promise<void> {
+    const rs = this.runs.get(taskId)
+    if (rs) {
+      rs.manualHandoff = role
+      // 해당 역할이 지금 호출 중이면 끊고 즉시 인계, 아니면 그 역할의 다음 호출 직전에 인계
+      if (rs.callRoleName === role) rs.callAbort?.abort()
+      return
+    }
+    const temp: RunState = { abort: new AbortController(), recentN: this.deps.getSettings().handoffRecentMessages || 8 }
+    this.runs.set(taskId, temp)
+    try {
+      await this.handoff(temp, taskId, role, 'manual')
+    } catch (e) {
+      this.addItem(taskId, 'error', e instanceof Error ? e.message : String(e))
+    } finally {
+      this.runs.delete(taskId)
+    }
+  }
+
+  // ---------------- 흐름 ----------------
+
+  private async crossCheck(rs: RunState, taskId: string, text: string): Promise<void> {
+    const maxRounds = this.mustTask(taskId).config.maxRounds ?? 3
+    let out = await this.callRole(rs, taskId, 'worker', text)
+    for (let round = 1; round <= maxRounds; round++) {
+      const review = await this.callRole(rs, taskId, 'reviewer', reviewInstruction(out.text))
+      const verdict = parseVerdict(review.text)
+      this.updateItemMeta(taskId, review.itemId, { verdict, round })
+      if (verdict === 'PASS') {
+        this.addItem(taskId, 'system', `Reviewer PASS (${round}회차) — 교차 검증 완료`, { verdict, round })
+        return
+      }
+      if (round === maxRounds) {
+        this.addItem(taskId, 'system', `최대 ${maxRounds}회 리뷰 후에도 PASS 받지 못함. 남은 지적 사항을 확인하세요.`, { verdict, round })
+        return
+      }
+      out = await this.callRole(rs, taskId, 'worker', reviseInstruction(review.text))
+    }
+  }
+
+  private async testerLoop(rs: RunState, taskId: string, text: string): Promise<void> {
+    const task = this.mustTask(taskId)
+    const { verifyCommand, maxRounds = 3 } = task.config
+    if (!task.workdir || !verifyCommand) throw new Error('Tester loop에는 작업 폴더와 검증 명령이 필요합니다.')
+    await this.callRole(rs, taskId, 'worker', text)
+    for (let round = 1; round <= maxRounds; round++) {
+      const res = await this.runVerify(rs, taskId, task.workdir, verifyCommand)
+      if (res.code === 0) {
+        this.addItem(taskId, 'system', `검증 통과 (${round}회차): \`${verifyCommand}\``, { verdict: 'PASS', round })
+        this.setLedger(taskId, appendToSection(this.mustTask(taskId).ledger, '완료', `- 검증 통과: \`${verifyCommand}\``))
+        return
+      }
+      if (round === maxRounds) {
+        this.addItem(taskId, 'system', `최대 ${maxRounds}회 시도 후에도 검증 실패.`, { verdict: 'FAIL', round })
+        this.setLedger(taskId, appendToSection(this.mustTask(taskId).ledger, '열린 이슈', `- 검증 실패 지속: \`${verifyCommand}\``))
+        return
+      }
+      let analysis: string | undefined
+      if (chainFor(this.mustTask(taskId).config, 'tester').length) {
+        analysis = (await this.callRole(rs, taskId, 'tester', `검증 명령 \`${verifyCommand}\` 실패 로그를 분석하라.\n<log>\n${res.output.slice(-6000)}\n</log>`)).text
+      }
+      await this.callRole(rs, taskId, 'worker', testFailInstruction(verifyCommand, res.output, analysis))
+    }
+  }
+
+  private async runVerify(rs: RunState, taskId: string, cwd: string, command: string): Promise<{ code: number; output: string }> {
+    const settings = this.deps.getSettings()
+    const approved = settings.autoApproveCommands || (await this.deps.approveCommand({ taskId, command, cwd }))
+    if (!approved) throw new StopError(`명령 실행이 거부되어 중지했습니다: ${command}`)
+    if (rs.abort.signal.aborted) throw new StopError('중지됨')
+    const itemId = this.addItem(taskId, 'command', `$ ${command}\n(실행 중…)`, { command, cwd })
+    const res = await this.deps.runCommand(command, cwd, rs.abort.signal)
+    if (rs.abort.signal.aborted) throw new StopError('중지됨')
+    this.updateItem(taskId, itemId, `$ ${command}\n(exit ${res.code})\n${res.output.slice(-8000)}`, { command, cwd, code: res.code })
+    return res
+  }
+
+  private async panel(rs: RunState, taskId: string, text: string): Promise<void> {
+    const models = this.mustTask(taskId).config.panelModels ?? []
+    const results = await Promise.all(
+      models.map((ref) => this.invoke(rs, taskId, 'worker', ref, text, { panel: true }))
+    )
+    if (rs.abort.signal.aborted) throw new StopError('중지됨')
+    const ok = results.filter((r) => r.ok)
+    if (!ok.length) throw new Error('Panel의 모든 모델이 실패했습니다.')
+    if (ok.length < results.length) {
+      this.addItem(taskId, 'system', `Panel: ${results.length}개 중 ${ok.length}개 응답 성공. 실패한 모델은 판정에서 제외합니다.`)
+    }
+    await this.callRole(rs, taskId, 'judge', judgeInstruction(text, ok.map((r) => ({ model: r.model, text: r.text }))))
+  }
+
+  // ---------------- 역할 호출 + 인계 ----------------
+
+  /** 역할의 폴백 체인을 따라 호출. 인계 트리거가 발생하면 다음 모델로 넘긴다. */
+  private async callRole(rs: RunState, taskId: string, role: RoleName, instruction: string): Promise<InvokeResult> {
+    const settings = this.deps.getSettings()
+    let retries = 0
+    while (true) {
+      if (rs.abort.signal.aborted) throw new StopError('중지됨')
+      const task = this.mustTask(taskId)
+      const chain = chainFor(task.config, role)
+      const idx = task.active[role] ?? 0
+      if (!chain.length) throw new Error(`${role} 역할에 모델이 지정되지 않았습니다.`)
+      if (idx >= chain.length) throw new ChainExhaustedError(`${role} 폴백 체인이 모두 소진되었습니다.`)
+      const ref = chain[idx]
+
+      if (rs.manualHandoff === role) {
+        rs.manualHandoff = undefined
+        await this.handoff(rs, taskId, role, 'manual')
+        continue
+      }
+      this.checkTaskBudget(task)
+      if (this.modelOverBudget(task, ref)) {
+        await this.handoff(rs, taskId, role, 'budget')
+        continue
+      }
+
+      // 인계 직후라면: (필요 시) 새 모델이 요약부터 → 인계 패킷과 함께 이어서
+      let packet: string | undefined
+      const pending = task.pending?.[role]
+      if (pending && pending.to === ref) {
+        if (pending.needsSummary) {
+          const sum = await this.invoke(rs, taskId, role, ref, INCOMING_SUMMARY_INSTRUCTION, { ledgerRefresh: true })
+          if (!sum.ok && this.handleCallError(rs, sum.error!) === 'handoff') {
+            await this.handoff(rs, taskId, role, sum.error!.kind)
+            continue
+          }
+          if (sum.ok) {
+            const cur = this.mustTask(taskId)
+            this.setTask(taskId, { pending: { ...cur.pending, [role]: { ...pending, needsSummary: false } } })
+          }
+        }
+        const fresh = this.mustTask(taskId)
+        const diffStat = fresh.workdir ? await this.deps.gitDiffStat(fresh.workdir).catch(() => '') : ''
+        packet = buildHandoffPacket({
+          from: pending.from,
+          to: ref,
+          reason: pending.reason,
+          diffStat,
+          remaining: parseLedger(fresh.ledger)['남은 일']
+        })
+      }
+
+      const r = await this.invoke(rs, taskId, role, ref, instruction, { packet })
+      if (r.ok) {
+        if (pending) this.clearPending(taskId, role)
+        return r
+      }
+      if (rs.manualHandoff === role) {
+        rs.manualHandoff = undefined
+        await this.handoff(rs, taskId, role, 'manual')
+        continue
+      }
+      const action = this.handleCallError(rs, r.error!)
+      if (action === 'stop') throw new StopError('중지됨')
+      if (action === 'retry' && retries < settings.rateLimitRetries) {
+        retries++
+        const wait = Math.min(r.error!.retryAfterMs ?? 1000 * 2 ** (retries - 1), 30_000)
+        this.addItem(taskId, 'system', `${ref}: ${REASON_LABEL[r.error!.kind]} — ${Math.round(wait / 1000)}초 후 재시도 (${retries}/${settings.rateLimitRetries})`)
+        await this.sleep(wait, rs.abort.signal)
+        continue
+      }
+      if (action === 'handoff' || (action === 'retry' && r.error!.kind === 'rate_limit')) {
+        retries = 0
+        await this.handoff(rs, taskId, role, r.error!.kind)
+        continue
+      }
+      throw new CallFailedError(r.error!, ref)
+    }
+  }
+
+  private handleCallError(rs: RunState, err: ProviderError): 'stop' | 'retry' | 'handoff' | 'fail' {
+    if (rs.abort.signal.aborted) return 'stop'
+    if (err.kind === 'rate_limit' || err.kind === 'network') return 'retry'
+    if (isHandoffKind(err.kind)) {
+      if (err.kind === 'context_overflow') rs.recentN = Math.max(2, Math.floor(rs.recentN / 2))
+      return 'handoff'
+    }
+    return 'fail'
+  }
+
+  /** 다음 모델로 인계. 가능하면 현재 모델이 먼저 Ledger를 갱신한다. */
+  private async handoff(rs: RunState, taskId: string, role: RoleName, reason: HandoffReason): Promise<void> {
+    const task = this.mustTask(taskId)
+    const chain = chainFor(task.config, role)
+    const idx = task.active[role] ?? 0
+    const from = chain[idx]
+    const to = chain[idx + 1]
+    if (!to) {
+      this.addItem(taskId, 'handoff', `${from} → (없음): ${REASON_LABEL[reason]} — 넘겨받을 모델이 없습니다.`, { from, to: null, reason, role })
+      throw new ChainExhaustedError(`${role} 폴백 체인이 모두 소진되었습니다 (마지막 사유: ${REASON_LABEL[reason]}).`)
+    }
+    // 쿼터 소진·레이트 리밋이면 현재 모델은 호출 불가 → 다음 모델이 요약부터
+    let refreshed = false
+    if (reason === 'manual' || reason === 'budget' || reason === 'context_overflow') {
+      const r = await this.invoke(rs, taskId, role, from, LEDGER_REFRESH_INSTRUCTION, {
+        ledgerRefresh: true,
+        recentN: reason === 'context_overflow' ? 2 : undefined
+      })
+      refreshed = r.ok
+    }
+    const pending: PendingHandoff = { from, to, reason, needsSummary: !refreshed }
+    this.setTask(taskId, {
+      active: { ...this.mustTask(taskId).active, [role]: idx + 1 },
+      pending: { ...this.mustTask(taskId).pending, [role]: pending }
+    })
+    this.addItem(taskId, 'handoff', `${from} → ${to} · ${REASON_LABEL[reason]}`, {
+      from,
+      to,
+      reason,
+      role,
+      ledgerUpdatedBy: refreshed ? 'from' : 'to'
+    })
+  }
+
+  private clearPending(taskId: string, role: RoleName): void {
+    const t = this.mustTask(taskId)
+    if (!t.pending?.[role]) return
+    const pending = { ...t.pending }
+    delete pending[role]
+    this.setTask(taskId, { pending })
+  }
+
+  /** 모델 1회 호출: 프롬프트 구성 → 스트리밍 → 사용량 기록 → Ledger 반영 */
+  private async invoke(
+    rs: RunState,
+    taskId: string,
+    role: RoleName,
+    ref: string,
+    instruction: string,
+    opts: { packet?: string; ledgerRefresh?: boolean; panel?: boolean; recentN?: number } = {}
+  ): Promise<InvokeResult> {
+    const task = this.mustTask(taskId)
+    const { providerId, model } = parseModelRef(ref)
+    const provider = this.deps.getProvider(providerId)
+    const meta: Record<string, unknown> = {}
+    if (opts.ledgerRefresh) meta.ledgerRefresh = true
+    if (opts.panel) meta.panel = true
+    if (opts.packet) meta.handoffPacket = true
+    const itemId = this.addItem(taskId, 'assistant', '', { ...meta, streaming: true }, { model: ref, role })
+    if (!provider) {
+      const error: ProviderError = { kind: 'auth', message: `프로바이더 '${providerId}'를 사용할 수 없습니다 (비활성/키 없음/미설치).` }
+      this.updateItem(taskId, itemId, `(실패) ${error.message}`, { ...meta, error })
+      return { ok: false, text: '', model: ref, error, itemId }
+    }
+    const roleCfg = task.config.roles[role]
+    const system = buildSystemPrompt(role, roleCfg?.systemPrompt, task.goal, task.workdir, !opts.panel)
+    const content = buildUserMessage({
+      ledger: task.ledger,
+      recent: transcript(
+        this.deps.store.listItems(taskId).filter((i) => i.id !== itemId),
+        opts.recentN ?? rs.recentN
+      ),
+      handoffPacket: opts.packet,
+      instruction
+    })
+    const callAbort = new AbortController()
+    const onParentAbort = () => callAbort.abort()
+    rs.abort.signal.addEventListener('abort', onParentAbort)
+    if (!opts.panel) {
+      rs.callAbort = callAbort
+      rs.callRoleName = role
+    }
+    let streamed = ''
+    const result = await provider
+      .run(
+        { model, system, messages: [{ role: 'user', content }], cwd: task.workdir },
+        (e) => {
+          if (e.type === 'text') {
+            streamed += e.delta
+            this.deps.emit({ type: 'delta', taskId, itemId, delta: e.delta })
+          } else {
+            this.deps.emit({ type: 'item-update', taskId, itemId, meta: { ...meta, streaming: true, status: e.message } })
+          }
+        },
+        callAbort.signal
+      )
+      .catch((e: unknown) => ({
+        text: streamed,
+        usage: { input: 0, output: 0 },
+        stopReason: 'error',
+        error: { kind: 'other' as const, message: e instanceof Error ? e.message : String(e) }
+      }))
+    rs.abort.signal.removeEventListener('abort', onParentAbort)
+    if (rs.callAbort === callAbort) {
+      rs.callAbort = undefined
+      rs.callRoleName = undefined
+    }
+
+    if (result.usage.input || result.usage.output) {
+      this.deps.store.addUsage({ id: this.newId(), taskId, model: ref, input: result.usage.input, output: result.usage.output, createdAt: this.now() })
+    }
+    const usage = result.usage
+    if (result.error) {
+      const partial = result.text || streamed
+      this.updateItem(taskId, itemId, `${partial ? partial + '\n\n' : ''}(실패) [${result.error.kind}] ${result.error.message}`, { ...meta, error: result.error, usage })
+      return { ok: false, text: partial, model: ref, error: result.error, itemId }
+    }
+    const { text, ledger } = applyLedgerUpdate(this.mustTask(taskId).ledger, result.text)
+    if (ledger) this.setLedger(taskId, ledger)
+    else if (role === 'worker' && !opts.panel && !opts.ledgerRefresh) {
+      const summary = text.trim().split('\n').find((l) => l.trim())?.slice(0, 80) ?? '(빈 응답)'
+      this.setLedger(taskId, appendToSection(this.mustTask(taskId).ledger, '완료', `- ${ref}: ${summary} (자동 기록)`))
+    }
+    this.updateItem(taskId, itemId, text, { ...meta, usage, ledgerUpdated: !!ledger })
+    return { ok: true, text, model: ref, itemId }
+  }
+
+  // ---------------- 예산 ----------------
+
+  private checkTaskBudget(task: Task): void {
+    const { taskMaxTokens, taskMaxUsd } = this.deps.getSettings().budget
+    if (!taskMaxTokens && !taskMaxUsd) return
+    const usage = this.deps.store.listUsage({ taskId: task.id })
+    const tokens = usage.reduce((s, u) => s + u.input + u.output, 0)
+    const prices = this.deps.getPrices()
+    const usd = usage.reduce((s, u) => s + estimateCost(prices, u.model, u.input, u.output), 0)
+    if (taskMaxTokens && tokens >= taskMaxTokens) throw new StopError(`작업 토큰 예산 상한(${taskMaxTokens.toLocaleString()})에 도달해 중지했습니다.`)
+    if (taskMaxUsd && usd >= taskMaxUsd) throw new StopError(`작업 비용 예산 상한($${taskMaxUsd})에 도달해 중지했습니다.`)
+  }
+
+  private modelOverBudget(task: Task, ref: string): boolean {
+    const cap = this.deps.getSettings().budget.perModelMaxTokens
+    if (!cap) return false
+    const used = this.deps.store.listUsage({ taskId: task.id }).filter((u) => u.model === ref).reduce((s, u) => s + u.input + u.output, 0)
+    return used >= cap
+  }
+
+  // ---------------- 저장/이벤트 헬퍼 ----------------
+
+  private mustTask(id: string): Task {
+    const t = this.deps.store.getTask(id)
+    if (!t) throw new Error(`작업을 찾을 수 없습니다: ${id}`)
+    return t
+  }
+
+  private setTask(id: string, patch: Partial<Omit<Task, 'id'>>): void {
+    const t = this.deps.store.updateTask(id, patch)
+    this.deps.emit({ type: 'task', task: t })
+  }
+
+  private setLedger(id: string, ledger: string): void {
+    this.setTask(id, { ledger })
+  }
+
+  private addItem(
+    taskId: string,
+    kind: TimelineKind,
+    content: string,
+    meta?: Record<string, unknown>,
+    extra?: { model?: string; role?: RoleName }
+  ): string {
+    const item: TimelineItem = { id: this.newId(), taskId, kind, content, meta, createdAt: this.now(), ...extra }
+    this.deps.store.addItem(item)
+    this.deps.emit({ type: 'item', item })
+    return item.id
+  }
+
+  private updateItem(taskId: string, itemId: string, content: string, meta?: Record<string, unknown>): void {
+    this.deps.store.updateItem(itemId, { content, meta })
+    this.deps.emit({ type: 'item-update', taskId, itemId, content, meta })
+  }
+
+  private updateItemMeta(taskId: string, itemId: string, extra: Record<string, unknown>): void {
+    const item = this.deps.store.listItems(taskId).find((i) => i.id === itemId)
+    const meta = { ...(item?.meta ?? {}), ...extra }
+    this.deps.store.updateItem(itemId, { meta })
+    this.deps.emit({ type: 'item-update', taskId, itemId, meta })
+  }
+}

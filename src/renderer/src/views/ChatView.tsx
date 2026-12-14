@@ -3,7 +3,8 @@ import type { ChatMessage, Usage } from '@core/types'
 import { api, type ChatEvent, type ProviderStatus } from '../api'
 import { ModelSelect } from '../components/ModelSelect'
 import { Markdown } from '../components/Markdown'
-import { modelColor, modelLabel, uid } from '../util'
+import { Resizer, useStoredSize } from '../components/Resizer'
+import { enterToSend, modelColor, modelLabel, uid } from '../util'
 
 interface Msg extends ChatMessage {
   model?: string
@@ -17,6 +18,7 @@ export function ChatView({ providers, defaultModel }: { providers: ProviderStatu
   const [msgs, setMsgs] = useState<Msg[]>([])
   const [input, setInput] = useState('')
   const [chatId, setChatId] = useState<string | null>(null)
+  const [composerH, setComposerH, resetComposerH] = useStoredSize('composer', 76, 44, 560)
   const endRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -88,14 +90,13 @@ export function ChatView({ providers, defaultModel }: { providers: ProviderStatu
         <div ref={endRef} />
       </div>
       <div className="composer">
+        <Resizer axis="y" edge="top" invert value={composerH} onChange={setComposerH} onReset={resetComposerH} />
         <textarea
-          rows={3}
-          placeholder="메시지 (⌘+Enter 전송)"
+          style={{ height: composerH }}
+          placeholder="메시지 (Enter 전송 · Shift+Enter 줄바꿈)"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send()
-          }}
+          onKeyDown={(e) => enterToSend(e, () => void send())}
         />
         {chatId ? (
           <button className="btn danger" onClick={() => api.chat.stop(chatId)}>

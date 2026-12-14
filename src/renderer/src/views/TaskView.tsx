@@ -1,10 +1,11 @@
-import { AlertTriangle, Download, Folder } from 'lucide-react'
+import { AlertTriangle, Clock, Download, Folder, Play, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
 import { api, tasks, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
 import { Markdown } from '../components/Markdown'
-import { fmtTokens, modelColor, modelLabel } from '../util'
+import { Resizer, useStoredSize } from '../components/Resizer'
+import { enterToSend, fmtTokens, modelColor, modelLabel } from '../util'
 
 const FLOW_LABEL = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester loop', panel: 'Panel' }
 const STATUS_LABEL = { idle: '대기', running: '실행 중', done: '완료', error: '오류', stopped: '중지됨' }
@@ -17,6 +18,9 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
   const [input, setInput] = useState('')
   const [editLedger, setEditLedger] = useState<string | null>(null)
   const [handoffRole, setHandoffRole] = useState<RoleName>('worker')
+  const [queue, setQueue] = useState<string[]>([])
+  const [ledgerW, setLedgerW, resetLedgerW] = useStoredSize('ledger', 340, 220, 900)
+  const [composerH, setComposerH, resetComposerH] = useStoredSize('composer', 76, 44, 560)
   const endRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
 
@@ -26,11 +30,13 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
     setTask(r.task)
     setItems(r.items)
     setUsage({ rows: r.usage, cost: r.cost })
+    setQueue(r.queue ?? [])
   }, [taskId])
 
   useEffect(() => {
     setTask(null)
     setItems([])
+    setQueue([])
     setEditLedger(null)
     void load()
   }, [load])
@@ -41,6 +47,10 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
         if (e.task.id !== taskId) return
         setTask({ ...e.task, running: e.task.status === 'running' })
         if (e.task.status !== 'running') void load()
+        return
+      }
+      if (e.type === 'queue') {
+        if (e.taskId === taskId) setQueue(e.queue)
         return
       }
       if (e.type === 'item') {
@@ -67,9 +77,10 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
   const roles = (Object.keys(task.config.roles) as RoleName[]).filter((r) => task.config.roles[r]?.chain.length)
   const canHandoff = roles.some((r) => (task.config.roles[r]?.chain.length ?? 0) > (task.active[r] ?? 0) + 1)
 
+  // 실행 중이어도 보낼 수 있다: 대기열에 들어갔다가 지금 차례가 끝나면 순서대로 이어서 보내진다
   const send = async () => {
     const text = input.trim()
-    if (!text || running) return
+    if (!text) return
     setInput('')
     stick.current = true
     await tasks.send(taskId, text)
@@ -139,7 +150,7 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
           </div>
         )}
       </header>
-      <div className="task-body">
+      <div className="task-body" style={{ gridTemplateColumns: `minmax(0, 1fr) ${ledgerW}px` }}>
         <div className="task-main">
           <div
             className="timeline scroll"
@@ -154,23 +165,46 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
             ))}
             <div ref={endRef} />
           </div>
+          {queue.length > 0 && (
+            <div className="queue">
+              <div className="queue-head">
+                <Clock className="ico" />
+                <span className="eyebrow">미리 보낸 지시 {queue.length}개</span>
+                <span className="muted small">{running ? '지금 차례가 끝나면 순서대로 보냅니다' : task.status === 'done' ? '' : '중지·오류로 멈춰 있습니다'}</span>
+                <div style={{ flex: 1 }} />
+                {!running && (
+                  <button className="btn small primary" onClick={() => tasks.send(taskId)}>
+                    <Play className="ico" /> 이어서 보내기
+                  </button>
+                )}
+              </div>
+              {queue.map((q, i) => (
+                <div className="queue-item" key={i}>
+                  <span className="n mono">{String(i + 1).padStart(2, '0')}</span>
+                  <span className="q" title={q}>{q}</span>
+                  <button className="icon-btn" title="대기열에서 빼기" onClick={() => tasks.unqueue(taskId, i)}>
+                    <X className="ico" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="composer">
+            <Resizer axis="y" edge="top" invert value={composerH} onChange={setComposerH} onReset={resetComposerH} />
             <textarea
-              rows={3}
-              placeholder={running ? '실행 중… (중지하거나 완료를 기다리세요)' : '다음 지시 (⌘+Enter 전송)'}
+              style={{ height: composerH }}
+              placeholder={running ? '실행 중에도 미리 보낼 수 있습니다 — 지금 차례가 끝나면 이어서 보냅니다 (Enter 전송 · Shift+Enter 줄바꿈)' : '다음 지시 (Enter 전송 · Shift+Enter 줄바꿈)'}
               value={input}
-              disabled={running}
               onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send()
-              }}
+              onKeyDown={(e) => enterToSend(e, () => void send())}
             />
-            <button className="btn primary" disabled={running || !input.trim()} onClick={send}>
-              전송
+            <button className="btn primary" disabled={!input.trim()} onClick={send} title={running ? '대기열에 넣고 지금 차례가 끝나면 보냅니다' : undefined}>
+              {running ? '미리 보내기' : '전송'}
             </button>
           </div>
         </div>
         <aside className="ledger-panel">
+          <Resizer axis="x" edge="left" invert value={ledgerW} onChange={setLedgerW} onReset={resetLedgerW} />
           <header>
             <strong>Task Ledger</strong>
             {editLedger === null ? (

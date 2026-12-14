@@ -35,3 +35,6 @@ npm-debug.log*
 .vscode/
 .idea/
 *.swp
+
+# Claude Code 로컬 권한 설정 (개인용)
+.claude/settings.local.json

@@ -1,4 +1,5 @@
-/* Relay Desk — 디자인 토큰. 잉크(짙은 청회색) 바탕 + 시그널 라임 포인트, 모노 라벨, 얇고 선명한 경계선 */
+/* Relay Desk — 디자인 토큰. 잉크(짙은 청회색) 바탕 + 포인트색(설정에서 변경, 기본 핑크), 모노 라벨, 얇고 선명한 경계선.
+   --accent / --accent-ink는 theme.ts가 html 요소에 직접 넣고, 나머지 포인트 계열 색은 여기서 --accent로부터 계산한다. */
 :root {
   --bg: #f5f6f3;
   --bg-side: #eceee9;
@@ -10,11 +11,11 @@
   --text: #111418;
   --muted: #646c75;
   --faint: #9aa1a8;
-  --accent: #c8f53a;          /* 시그널 라임: 채움(버튼·표시)용 */
-  --accent-ink: #111418;      /* 라임 위 글자 */
-  --accent-fg: #4d6a00;       /* 라임을 글자색으로 쓸 때 (밝은 배경 대비 확보) */
-  --accent-soft: rgba(160, 205, 20, .16);
-  --meter: #84b400;           /* 잔여량 막대 (밝은 배경에서 라임 대비 보정) */
+  --accent: #ff6fae;          /* 포인트색: 채움(버튼·표시)용 */
+  --accent-ink: #111418;      /* 포인트색 위 글자 */
+  --accent-fg: color-mix(in oklab, var(--accent) 62%, #000);   /* 글자색으로 쓸 때 (밝은 배경 대비 확보) */
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --meter: color-mix(in oklab, var(--accent) 82%, #000);       /* 잔여량 막대 */
   --relay: #0a8fa8;           /* 인계(바통) 색 */
   --relay-soft: rgba(10, 143, 168, .10);
   --danger: #d6453d;
@@ -42,9 +43,9 @@
     --text: #e6eaef;
     --muted: #87919d;
     --faint: #57606b;
-    --accent-fg: #c8f53a;
-    --accent-soft: rgba(200, 245, 58, .12);
-    --meter: #c8f53a;
+    --accent-fg: var(--accent);
+    --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+    --meter: var(--accent);
     --relay: #3fd0e6;
     --relay-soft: rgba(63, 208, 230, .10);
     --danger: #ff6b5f;
@@ -145,6 +146,9 @@ a { color: var(--accent-fg); }
 .meter.out { background: color-mix(in srgb, var(--danger) 35%, transparent); }
 .meter.out > i { background: var(--danger); opacity: 1; }
 .meter.unknown > i { background: repeating-linear-gradient(90deg, var(--faint) 0 3px, transparent 3px 6px); width: 100% !important; opacity: .5; }
+.q-probe { margin-left: 6px; background: none; border: 1px solid var(--border); color: var(--text); border-radius: 4px; padding: 0 5px; font: inherit; font-size: 10.5px; cursor: pointer; }
+.q-probe:hover:not(:disabled) { border-color: var(--accent); }
+.q-probe:disabled { opacity: .6; cursor: default; }
 .q-empty { font-size: 11.5px; color: var(--muted); padding: 0 2px; }
 
 /* 잔여량 상세 (사용량 화면) */
@@ -319,5 +323,36 @@ table.ex tr.group td { background: var(--bg-side); font-weight: 600; cursor: poi
 .warn-list { font-size: 11.5px; color: var(--warn); max-height: 140px; overflow: auto; padding: 6px 28px; border-bottom: 1px solid var(--border); }
 .progress-text { font-size: 12px; color: var(--muted); }
 .ex-detail .msgs > *, .timeline > * { flex-shrink: 0; }
+
+/* 끌어서 크기 조절 (사이드바·Ledger·탐색기 상세·입력창) */
+.sidebar, .ledger-panel, .ex-detail, .composer { position: relative; }
+.resizer { position: absolute; z-index: 5; touch-action: none; }
+.resizer.x { top: 0; bottom: 0; width: 9px; cursor: col-resize; }
+.resizer.x.left { left: -5px; }
+.resizer.x.right { right: -5px; }
+.resizer.y { left: 0; right: 0; height: 9px; top: -5px; cursor: row-resize; }
+.resizer::after { content: ''; position: absolute; background: var(--accent); opacity: 0; transition: opacity .12s; }
+.resizer.x::after { top: 0; bottom: 0; left: 4px; width: 2px; }
+.resizer.y::after { left: 0; right: 0; top: 4px; height: 2px; }
+.resizer:hover::after, .resizer.dragging::after { opacity: .9; }
+body.resizing-x, body.resizing-x * { cursor: col-resize !important; user-select: none !important; }
+body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select: none !important; }
+.composer textarea { min-height: 44px; }
+
+/* 실행 중에 미리 보낸 지시 대기열 */
+.queue { flex: none; border-top: 1px solid var(--border); background: var(--bg-side); padding: 8px 28px; display: flex; flex-direction: column; gap: 4px; max-height: 34%; overflow: auto; }
+.queue-head { display: flex; align-items: center; gap: 8px; }
+.queue-head .ico { width: 13px; height: 13px; color: var(--accent-fg); }
+.queue-item { display: grid; grid-template-columns: 22px 1fr 24px; align-items: center; gap: 8px; padding: 4px 8px; border: 1px dashed var(--border-strong); border-radius: var(--radius); background: var(--bg-elev); }
+.queue-item .n { font-size: 11px; color: var(--faint); }
+.queue-item .q { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.queue-item .icon-btn { width: 22px; height: 22px; border: 0; background: transparent; }
+.queue-item .icon-btn .ico { width: 13px; height: 13px; }
+
+/* 설정: 포인트색 */
+.swatches { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--border-strong); cursor: pointer; padding: 0; }
+.swatch.on { box-shadow: 0 0 0 2px var(--text); }
+.swatches input[type='color'] { width: 34px; height: 28px; padding: 0 2px; cursor: pointer; }
 
 @keyframes spin { to { transform: rotate(360deg); } }

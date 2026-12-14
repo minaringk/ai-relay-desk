@@ -1,9 +1,10 @@
 import { AlertTriangle, Bot, GitBranch, ListChecks, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EXPLORER_SOURCES, SOURCE_LABEL, type ExplorerItem, type ExplorerMessage, type ExplorerRow, type ExplorerSource } from '@core/explorer/types'
 import { api, errMsg, explorer, type ExplorerEvent, type ExplorerStatus, type GitStatus, type ProviderStatus } from '../api'
 import { ChainEditor } from '../components/ChainEditor'
 import { Markdown } from '../components/Markdown'
+import { Resizer, useStoredSize } from '../components/Resizer'
 
 const SOURCE_COLOR: Record<ExplorerSource, string> = {
   claude: '#7c5ce0',
@@ -48,6 +49,7 @@ export function ExplorerView({ providers, defaultChain, openTask }: { providers:
   const [grouped, setGrouped] = useState(true)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [selected, setSelected] = useState<ExplorerRow | null>(null)
+  const [detailW, setDetailW, resetDetailW] = useStoredSize('explorer-detail', 460, 300, 1100)
   const [progress, setProgress] = useState('')
   const [showWarnings, setShowWarnings] = useState(false)
   const [limit, setLimit] = useState(400)
@@ -155,7 +157,7 @@ export function ExplorerView({ providers, defaultChain, openTask }: { providers:
           <input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} /> 프로젝트로 묶기
         </label>
       </div>
-      <div className={`explorer-body ${selected ? 'with-detail' : ''}`}>
+      <div className={`explorer-body ${selected ? 'with-detail' : ''}`} style={selected ? { gridTemplateColumns: `minmax(0, 1fr) ${detailW}px` } : undefined}>
         <div className="ex-list">
           <table className="ex">
             <colgroup>
@@ -206,7 +208,17 @@ export function ExplorerView({ providers, defaultChain, openTask }: { providers:
             </div>
           )}
         </div>
-        {selected && <Detail key={selected.id} row={selected} providers={providers} defaultChain={defaultChain} onClose={() => setSelected(null)} openTask={openTask} />}
+        {selected && (
+          <Detail
+            key={selected.id}
+            row={selected}
+            providers={providers}
+            defaultChain={defaultChain}
+            onClose={() => setSelected(null)}
+            openTask={openTask}
+            resizer={<Resizer axis="x" edge="left" invert value={detailW} onChange={setDetailW} onReset={resetDetailW} />}
+          />
+        )}
       </div>
     </div>
   )
@@ -252,7 +264,7 @@ function Row({ r, sel, onSelect }: { r: ExplorerRow; sel: boolean; onSelect: (r:
   )
 }
 
-function Detail({ row, providers, defaultChain, onClose, openTask }: { row: ExplorerRow; providers: ProviderStatus[]; defaultChain: string[]; onClose: () => void; openTask: (id: string) => void }) {
+function Detail({ row, providers, defaultChain, onClose, openTask, resizer }: { row: ExplorerRow; providers: ProviderStatus[]; defaultChain: string[]; onClose: () => void; openTask: (id: string) => void; resizer?: ReactNode }) {
   const [msgs, setMsgs] = useState<ExplorerMessage[] | null>(null)
   const [note, setNote] = useState('')
   const [err, setErr] = useState('')
@@ -289,6 +301,7 @@ function Detail({ row, providers, defaultChain, onClose, openTask }: { row: Expl
 
   return (
     <aside className="ex-detail">
+      {resizer}
       <div className="head">
         <div className="row between" style={{ flexWrap: 'nowrap' }}>
           <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.title || row.firstMessage || row.nativeId}</strong>

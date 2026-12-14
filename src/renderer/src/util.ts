@@ -1,7 +1,7 @@
 import type { ProviderStatus } from './api'
 
-// 회사 원래 색(예: Claude 주황)을 그대로 쓰지 않고 앱 팔레트 안에서 구분되는 색조로
-const BRAND_HUES: Record<string, number> = { Anthropic: 258, OpenAI: 168, Google: 212 }
+// 회사 고유색 계열 (Anthropic 주황, OpenAI 초록, Google 파랑). 같은 회사 모델끼리는 명도·채도로 구분
+const BRAND_HUES: Record<string, number> = { Anthropic: 16, OpenAI: 162, Google: 217 }
 
 function hash(s: string): number {
   let x = 2166136261
@@ -47,6 +47,17 @@ export function fmtUntil(ms: number | undefined, now = Date.now()): string {
   const h = Math.floor(m / 60)
   if (h < 24) return `${h}시간 ${m % 60}분 후`
   return `${Math.floor(h / 24)}일 ${h % 24}시간 후`
+}
+
+/**
+ * 입력창 Enter 처리: Enter = 전송, Shift+Enter = 줄바꿈.
+ * 한글 조합 중(IME)에 누른 Enter는 글자 확정이므로 전송하지 않는다.
+ */
+export function enterToSend(e: { key: string; shiftKey: boolean; altKey: boolean; nativeEvent: KeyboardEvent; preventDefault(): void }, send: () => void): void {
+  if (e.key !== 'Enter' || e.shiftKey || e.altKey) return
+  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+  e.preventDefault()
+  send()
 }
 
 export function uid(): string {

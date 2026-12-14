@@ -3,6 +3,8 @@ import { api, tasks, type EngineEvent, type ProviderStatus, type TaskWithRun } f
 import { BarChart3, FolderSearch, MessageSquare, Plus, Settings2 } from 'lucide-react'
 import { ApprovalModal } from './components/ApprovalModal'
 import { QuotaPanel } from './components/QuotaPanel'
+import { Resizer, useStoredSize } from './components/Resizer'
+import { applyAccent } from './theme'
 import { ChatView } from './views/ChatView'
 import { ExplorerView } from './views/ExplorerView'
 import { NewTaskView } from './views/NewTaskView'
@@ -32,9 +34,13 @@ export function App() {
   const [defaultChain, setDefaultChain] = useState<string[]>([])
   const [taskList, setTaskList] = useState<TaskWithRun[]>([])
 
+  const [sideW, setSideW, resetSideW] = useStoredSize('sidebar', 248, 180, 480)
+
   const refresh = useCallback(async () => {
     setProviders(await api.providers.status())
-    setDefaultChain((await api.settings.get()).defaultChain)
+    const s = await api.settings.get()
+    setDefaultChain(s.defaultChain)
+    applyAccent(s.accentColor)
   }, [])
   const refreshTasks = useCallback(async () => setTaskList(await tasks.list()), [])
 
@@ -62,8 +68,9 @@ export function App() {
   }
 
   return (
-    <div className="app">
+    <div className="app" style={{ gridTemplateColumns: `${sideW}px minmax(0, 1fr)` }}>
       <aside className="sidebar">
+        <Resizer axis="x" edge="right" value={sideW} onChange={setSideW} onReset={resetSideW} />
         <div className="drag-region" />
         <div className="brand">
           <Mark />

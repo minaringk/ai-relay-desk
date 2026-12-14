@@ -147,7 +147,7 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const prices = s.prices.get()
     const usage = store.usageSummary({ taskId: id })
     const cost = usage.reduce((sum, u) => sum + estimateCost(prices, u.model, u.input, u.output), 0)
-    return { task: { ...task, running: engine.isRunning(id) }, items: store.listItems(id), usage, cost }
+    return { task: { ...task, running: engine.isRunning(id) }, items: store.listItems(id), usage, cost, queue: engine.getQueue(id) }
   })
   ipcMain.handle('tasks:validate', (_e, config: TaskConfig, workdir?: string) => validateTaskConfig(config, workdir))
   ipcMain.handle('tasks:create', (_e, input: { title?: string; goal: string; workdir?: string; config: TaskConfig }) => {
@@ -155,12 +155,15 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     if (v.errors.length) throw new Error(v.errors.join('\n'))
     return engine.createTask(input)
   })
-  ipcMain.handle('tasks:send', (_e, id: string, text: string) => {
-    void engine.send(id, text).catch((err) => console.error('[engine]', err))
+  // 실행 중이면 대기열에 넣고, 아니면 바로 보낸다 (text 없으면 대기열만 이어서 보냄)
+  ipcMain.handle('tasks:send', (_e, id: string, text?: string) => {
+    void engine.submit(id, typeof text === 'string' ? text : undefined).catch((err) => console.error('[engine]', err))
   })
+  ipcMain.handle('tasks:unqueue', (_e, id: string, index: number) => engine.removeQueued(id, index))
   ipcMain.handle('tasks:stop', (_e, id: string) => engine.stop(id))
   ipcMain.handle('tasks:handoff', (_e, id: string, role: RoleName = 'worker') => engine.requestHandoff(id, role))
   ipcMain.handle('tasks:delete', (_e, id: string) => {
+    engine.clearQueue(id)
     engine.stop(id)
     store.deleteTask(id)
   })

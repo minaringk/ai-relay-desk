@@ -168,11 +168,37 @@ export interface TaskConfig {
 
 export type TaskStatus = 'idle' | 'running' | 'done' | 'error' | 'stopped'
 
+/** 작업 전용 git 워크트리 */
+export interface WorktreeInfo {
+  /** 원본 저장소 최상위 폴더 */
+  repo: string
+  /** 워크트리 폴더 */
+  path: string
+  branch: string
+  /** 워크트리를 만든 기준 커밋 (변경 사항 비교 기준) */
+  baseCommit: string
+  baseBranch?: string
+  createdAt: number
+  /** 워크트리를 지운 시각 */
+  removedAt?: number
+}
+
+/** 변경된 파일 (A 추가, M 수정, D 삭제, ? 새 파일(추적 안 됨)) */
+export interface DiffFile {
+  path: string
+  status: 'A' | 'M' | 'D' | '?'
+  add: number
+  del: number
+  binary?: boolean
+}
+
 export interface Task {
   id: string
   title: string
   goal: string
   workdir?: string
+  /** 작업 전용 git 워크트리 (만들었을 때만) */
+  worktree?: WorktreeInfo
   config: TaskConfig
   ledger: string
   status: TaskStatus

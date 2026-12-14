@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRightLeft, FlaskConical, Plus, ShieldCheck, Users, X } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, FlaskConical, GitBranch, Plus, ShieldCheck, Users, X } from 'lucide-react'
 
 function FlowIcon({ id }: { id: string }) {
   const I = id === 'relay' ? ArrowRightLeft : id === 'crosscheck' ? ShieldCheck : id === 'tester' ? FlaskConical : Users
@@ -38,6 +38,26 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
   const [verifyCommand, setVerifyCommand] = useState('npm test')
   const [startNow, setStartNow] = useState(true)
   const [validation, setValidation] = useState<{ errors: string[]; warnings: string[] }>({ errors: [], warnings: [] })
+  // 작업 폴더가 git 저장소면 작업 전용 워크트리를 만들지 (기본: 만든다)
+  const [isolate, setIsolate] = useState(true)
+  const [repo, setRepo] = useState<Awaited<ReturnType<typeof tasks.repoInfo>>>()
+  const [busy, setBusy] = useState(false)
+  // 같은 폴더를 쓰는 실행 중 작업 (워크트리 없이 동시에 돌리면 서로 덮어쓸 수 있음)
+  const [sameFolderRunning, setSameFolderRunning] = useState<string[]>([])
+  useEffect(() => {
+    const dir = workdir.trim()
+    if (!dir) {
+      setRepo(undefined)
+      setSameFolderRunning([])
+      return
+    }
+    const t = setTimeout(async () => {
+      setRepo(await tasks.repoInfo(dir).catch(() => undefined))
+      const list = await tasks.list().catch(() => [])
+      setSameFolderRunning(list.filter((x) => x.running && !x.worktree && x.workdir && (x.workdir === dir || x.workdir.startsWith(dir + '/') || dir.startsWith(x.workdir + '/'))).map((x) => x.title))
+    }, 300)
+    return () => clearTimeout(t)
+  }, [workdir])
   const [err, setErr] = useState('')
 
   useEffect(() => {
@@ -78,12 +98,15 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
 
   const create = async () => {
     setErr('')
+    setBusy(true)
     try {
-      const t = await tasks.create({ title, goal, workdir: workdir || undefined, config })
+      const t = await tasks.create({ title, goal, workdir: workdir || undefined, config, isolate: !!repo && isolate })
       if (startNow) await tasks.send(t.id, goal)
       onCreated(t.id)
     } catch (e) {
       setErr(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -181,6 +204,21 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
               폴더 선택…
             </button>
           </div>
+          {repo && (
+            <label className="row small isolate">
+              <input type="checkbox" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} />
+              <GitBranch className="ico" />
+              <span>
+                <strong>작업 전용 git 워크트리에서 실행</strong> (추천) — <span className="mono">{repo.branch || 'HEAD'}</span>의 현재 커밋에서 새 브랜치를 만들어 그 안에서 일합니다. 원본 폴더는 그대로이고, 바뀐 내용은 작업 화면의 <em>변경 사항</em>에서 봅니다.
+                {isolate && repo.dirty > 0 && <span className="warn-text"> 원본에 커밋 안 된 변경 {repo.dirty}개는 워크트리로 따라가지 않습니다.</span>}
+              </span>
+            </label>
+          )}
+          {sameFolderRunning.length > 0 && !(repo && isolate) && (
+            <div className="warnings row" style={{ gap: 6 }}>
+              <AlertTriangle className="ico" style={{ width: 13, height: 13 }} /> 실행 중인 다른 작업({sameFolderRunning.slice(0, 2).join(', ')})이 같은 폴더를 씁니다. 동시에 파일을 고치면 서로 덮어쓸 수 있습니다{repo ? ' — 워크트리를 켜세요.' : '.'}
+            </div>
+          )}
           {flow === 'tester' && (
             <input className="mono" placeholder="검증 명령 (예: npm test)" value={verifyCommand} onChange={(e) => setVerifyCommand(e.target.value)} />
           )}
@@ -203,8 +241,8 @@ export function NewTaskView({ providers, defaultChain, onCreated }: { providers:
         )}
         {err && <div className="errors">{err}</div>}
         <div className="row">
-          <button className="btn primary" disabled={!goal.trim() || validation.errors.length > 0} onClick={create}>
-            작업 만들기
+          <button className="btn primary" disabled={busy || !goal.trim() || validation.errors.length > 0} onClick={create}>
+            {busy ? (repo && isolate ? '워크트리 만드는 중…' : '만드는 중…') : '작업 만들기'}
           </button>
           <label className="row small">
             <input type="checkbox" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} /> 목표를 첫 메시지로 바로 시작

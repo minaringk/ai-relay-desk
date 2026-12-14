@@ -5,6 +5,7 @@ import { REASON_LABEL } from '@core/prompts'
 import { api, tasks, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
 import { Markdown } from '../components/Markdown'
 import { Resizer, useStoredSize } from '../components/Resizer'
+import { ChangesPanel } from '../components/ChangesPanel'
 import { enterToSend, fmtTokens, modelColor, modelLabel } from '../util'
 
 const FLOW_LABEL = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester loop', panel: 'Panel' }
@@ -19,6 +20,8 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
   const [editLedger, setEditLedger] = useState<string | null>(null)
   const [handoffRole, setHandoffRole] = useState<RoleName>('worker')
   const [queue, setQueue] = useState<string[]>([])
+  const [panel, setPanel] = useState<'ledger' | 'changes'>('ledger')
+  const [changeCount, setChangeCount] = useState(0)
   const [ledgerW, setLedgerW, resetLedgerW] = useStoredSize('ledger', 340, 220, 900)
   const [composerH, setComposerH, resetComposerH] = useStoredSize('composer', 76, 44, 560)
   const endRef = useRef<HTMLDivElement>(null)
@@ -31,6 +34,7 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
     setItems(r.items)
     setUsage({ rows: r.usage, cost: r.cost })
     setQueue(r.queue ?? [])
+    if (r.task.workdir) void tasks.changes(taskId).then((d) => setChangeCount(d.files.length)).catch(() => undefined)
   }, [taskId])
 
   useEffect(() => {
@@ -38,6 +42,7 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
     setItems([])
     setQueue([])
     setEditLedger(null)
+    setChangeCount(0)
     void load()
   }, [load])
 
@@ -212,8 +217,15 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
         <aside className="ledger-panel">
           <Resizer axis="x" edge="left" invert value={ledgerW} onChange={setLedgerW} onReset={resetLedgerW} />
           <header>
-            <strong>Task Ledger</strong>
-            {editLedger === null ? (
+            <div className="tabs-mini">
+              <button className={panel === 'ledger' ? 'on' : ''} onClick={() => setPanel('ledger')}>
+                Task Ledger
+              </button>
+              <button className={panel === 'changes' ? 'on' : ''} onClick={() => setPanel('changes')} disabled={!task.workdir} title={task.workdir ? '바뀐 파일과 diff' : '작업 폴더가 없는 작업'}>
+                변경 사항{changeCount ? ` ${changeCount}` : ''}
+              </button>
+            </div>
+            {panel !== 'ledger' ? null : editLedger === null ? (
               <button className="btn small ghost" disabled={running} onClick={() => setEditLedger(task.ledger)}>
                 편집
               </button>
@@ -234,7 +246,9 @@ export function TaskView({ taskId, providers, onDeleted }: { taskId: string; pro
               </div>
             )}
           </header>
-          {editLedger === null ? (
+          {panel === 'changes' && task.workdir ? (
+            <ChangesPanel task={task} onCount={setChangeCount} />
+          ) : editLedger === null ? (
             <div className="ledger-body">
               {task.workdir && <div className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }}><Folder className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {task.workdir}</div>}
               <Markdown text={task.ledger} />

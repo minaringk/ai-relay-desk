@@ -30,7 +30,8 @@ import {
   type Task,
   type TaskConfig,
   type TimelineItem,
-  type TimelineKind
+  type TimelineKind,
+  type WorktreeInfo
 } from './types'
 
 export type EngineEvent =
@@ -57,7 +58,7 @@ export interface EngineDeps {
   /** 작업 폴더 안에서 명령 실행 */
   runCommand(command: string, cwd: string, signal: AbortSignal): Promise<CommandResult>
   /** 작업 폴더의 `git diff --stat` (git 저장소가 아니면 빈 문자열) */
-  gitDiffStat(cwd: string): Promise<string>
+  gitDiffStat(cwd: string, base?: string): Promise<string>
   sleep?(ms: number, signal: AbortSignal): Promise<void>
   /** 쿼터 그룹 (기본: providerId). agy처럼 모델군별 한도가 있는 프로바이더용 */
   quotaGroupOf?(ref: string): string
@@ -163,12 +164,13 @@ export class Engine {
 
   // ---------------- 공개 API ----------------
 
-  createTask(input: { title?: string; goal: string; workdir?: string; config: TaskConfig }): Task {
+  createTask(input: { title?: string; goal: string; workdir?: string; worktree?: WorktreeInfo; config: TaskConfig }): Task {
     const t: Task = {
       id: this.newId(),
       title: input.title?.trim() || input.goal.trim().split('\n')[0].slice(0, 60),
       goal: input.goal.trim(),
       workdir: input.workdir || undefined,
+      worktree: input.worktree,
       config: input.config,
       ledger: emptyLedger(input.goal),
       status: 'idle',
@@ -434,7 +436,7 @@ export class Engine {
           }
         }
         const fresh = this.mustTask(taskId)
-        const diffStat = fresh.workdir ? await this.deps.gitDiffStat(fresh.workdir).catch(() => '') : ''
+        const diffStat = fresh.workdir ? await this.deps.gitDiffStat(fresh.worktree?.path ?? fresh.workdir, fresh.worktree?.baseCommit).catch(() => '') : ''
         packet = buildHandoffPacket({
           from: pending.from,
           to: ref,

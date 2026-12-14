@@ -74,7 +74,8 @@ export const api = {
 }
 
 // ---------- 작업 ----------
-import type { Task, TaskConfig, TimelineItem, RoleName } from '@core/types'
+import type { DiffFile, Task, TaskConfig, TimelineItem, RoleName, WorktreeInfo } from '@core/types'
+export type { DiffFile, WorktreeInfo }
 import type { EngineEvent } from '@core/engine'
 
 export type TaskWithRun = Task & { running: boolean }
@@ -102,7 +103,13 @@ export const tasks = {
   list: () => call<TaskWithRun[]>('tasks:list'),
   get: (id: string) => call<{ task: TaskWithRun; items: TimelineItem[]; usage: UsageRow[]; cost: number; queue: string[] } | undefined>('tasks:get', id),
   validate: (config: TaskConfig, workdir?: string) => call<{ errors: string[]; warnings: string[] }>('tasks:validate', config, workdir),
-  create: (input: { title?: string; goal: string; workdir?: string; config: TaskConfig }) => call<Task>('tasks:create', input),
+  /** isolate: 작업 폴더가 git 저장소면 작업 전용 워크트리(새 브랜치)를 만들어 그 안에서 실행 */
+  create: (input: { title?: string; goal: string; workdir?: string; config: TaskConfig; isolate?: boolean }) => call<Task>('tasks:create', input),
+  repoInfo: (dir: string) => call<{ root: string; branch: string; head?: string; dirty: number; isWorktree: boolean } | undefined>('tasks:repoInfo', dir),
+  changes: (id: string) => call<TaskChanges>('tasks:changes', id),
+  fileDiff: (id: string, file: string) => call<string>('tasks:fileDiff', id, file),
+  removeWorktree: (id: string, deleteBranch: boolean) => call<Task>('tasks:removeWorktree', id, deleteBranch),
+  openFolder: (id: string, how: 'finder' | 'editor' | 'terminal' | 'orca') => call<string>('tasks:openFolder', id, how),
   /** 실행 중이면 대기열에 들어가고 지금 차례가 끝나면 이어서 보내짐. text 생략 = 대기열만 이어서 보내기 */
   send: (id: string, text?: string) => call<void>('tasks:send', id, text),
   unqueue: (id: string, index: number) => call<void>('tasks:unqueue', id, index),
@@ -114,6 +121,14 @@ export const tasks = {
   respondApproval: (id: string, answer: 'allow' | 'always' | 'deny') => call<void>('approval:respond', id, answer)
 }
 
+export interface TaskChanges {
+  git: boolean
+  dir?: string
+  base?: string
+  worktree?: WorktreeInfo
+  files: DiffFile[]
+}
+
 export const usage = {
   summary: (filter: { since?: number; taskId?: string } = {}) => call<(UsageRow & { cost: number })[]>('usage:summary', filter),
   daily: (since: number) => call<{ day: string; tokens: number; cost: number }[]>('usage:daily', since)
@@ -121,6 +136,12 @@ export const usage = {
 
 // ---------- 탐색기 ----------
 import type { ExplorerItem, ExplorerMessage, ExplorerQuery, ExplorerRow, ExplorerSource, ExplorerWarning } from '@core/explorer/types'
+
+export interface SearchHit {
+  item: ExplorerRow
+  count: number
+  matches: { role: ExplorerMessage['role']; timestamp?: number; before: string; match: string; after: string }[]
+}
 
 export interface ExplorerStatus {
   enabled: ExplorerSource[]
@@ -156,7 +177,9 @@ export const explorer = {
   messages: (id: string) => call<{ item: ExplorerItem; messages: ExplorerMessage[]; note?: string }>('explorer:messages', id),
   gitStatus: (id: string) => call<GitStatus>('explorer:gitStatus', id),
   openOriginal: (id: string) => call<string>('explorer:openOriginal', id),
-  openFolder: (id: string, how: 'finder' | 'editor' | 'terminal') => call<void>('explorer:openFolder', id, how),
+  openFolder: (id: string, how: 'finder' | 'editor' | 'terminal' | 'orca') => call<string | void>('explorer:openFolder', id, how),
+  orcaInstalled: () => call<boolean>('explorer:orcaInstalled'),
+  search: (input: { text: string; sources?: ExplorerSource[]; project?: string; limit?: number }) => call<{ hits: SearchHit[]; scanned: number; truncated: boolean; ms: number }>('explorer:search', input),
   takeover: (input: { id: string; flow: 'relay' | 'crosscheck'; workerChain: string[]; reviewerChain?: string[]; instruction: string; workdir?: string }) => call<Task>('explorer:takeover', input),
   clearCache: () => call<ExplorerStatus>('explorer:clearCache')
 }

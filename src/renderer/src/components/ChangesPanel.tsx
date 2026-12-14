@@ -1,6 +1,7 @@
 import { ChevronLeft, FolderOpen, GitBranch, RefreshCw, SquareTerminal, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { errMsg, tasks, type DiffFile, type TaskChanges, type TaskWithRun } from '../api'
+import { SourceControl } from './SourceControl'
 
 const STATUS_LABEL: Record<DiffFile['status'], string> = { A: '추가', M: '수정', D: '삭제', '?': '새 파일' }
 
@@ -144,9 +145,7 @@ export function ChangesPanel({ task, onCount }: { task: TaskWithRun; onCount?: (
 
       {live && (
         <div className="changes-foot">
-          <div className="muted small">
-            반영하려면 원본 저장소에서 <span className="mono">git merge {wt.branch}</span> (에이전트가 커밋하지 않았다면 워크트리에서 먼저 커밋).
-          </div>
+          <SourceControl task={task} onChanged={() => void load()} />
           {!confirmRemove ? (
             <button className="btn small ghost" disabled={task.running} onClick={() => setConfirmRemove(true)}>
               <Trash2 className="ico" /> 워크트리 정리…

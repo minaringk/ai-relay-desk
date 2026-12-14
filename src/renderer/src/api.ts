@@ -109,6 +109,10 @@ export const tasks = {
   changes: (id: string) => call<TaskChanges>('tasks:changes', id),
   fileDiff: (id: string, file: string) => call<string>('tasks:fileDiff', id, file),
   removeWorktree: (id: string, deleteBranch: boolean) => call<Task>('tasks:removeWorktree', id, deleteBranch),
+  source: (id: string) => call<SourceInfo>('tasks:source', id),
+  commit: (id: string, message: string) => call<string>('tasks:commit', id, message),
+  merge: (id: string, opts: { squash?: boolean; message?: string }) => call<{ ok: true; head: string } | { ok: false; conflicts: string[]; message: string }>('tasks:merge', id, opts),
+  pushPr: (id: string, opts: { title: string; body?: string; draft?: boolean }) => call<string>('tasks:pushPr', id, opts),
   openFolder: (id: string, how: 'finder' | 'editor' | 'terminal') => call<string>('tasks:openFolder', id, how),
   /** 실행 중이면 대기열에 들어가고 지금 차례가 끝나면 이어서 보내짐. text 생략 = 대기열만 이어서 보내기 */
   send: (id: string, text?: string) => call<void>('tasks:send', id, text),
@@ -119,6 +123,19 @@ export const tasks = {
   setLedger: (id: string, ledger: string) => call<void>('tasks:setLedger', id, ledger),
   rename: (id: string, title: string) => call<void>('tasks:rename', id, title),
   respondApproval: (id: string, answer: 'allow' | 'always' | 'deny') => call<void>('approval:respond', id, answer)
+}
+
+export interface SourceInfo {
+  uncommitted: number
+  commits: { hash: string; subject: string }[]
+  targetBranch: string
+  targetDirty: number
+  merged: boolean
+  hasRemote: boolean
+  remoteUrl?: string
+  gh: boolean
+  prUrl?: string
+  mergedAt?: number
 }
 
 export interface TaskChanges {

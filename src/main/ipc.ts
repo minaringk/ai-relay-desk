@@ -1,6 +1,8 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { createTaskWorktree, fileDiff, listChanges, removeTaskWorktree, repoInfo } from '../core/node/worktree'
+import { commitAll, createTaskWorktree, fileDiff, listChanges, mergeIntoTarget, pushBranch, removeTaskWorktree, repoInfo, sourceStatus } from '../core/node/worktree'
+import { detectBinary } from '../core/node/detect'
+import { execFile } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FaultRule } from '../core/providers/faults'
@@ -181,6 +183,54 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const d = await diffTarget(String(id))
     if (!d.dir) throw new Error('git 저장소가 아닙니다.')
     return redactSecrets(await fileDiff(d.dir, String(file), d.base))
+  })
+  // ---------- 소스 관리 (워크트리) ----------
+  const liveWorktree = (id: string) => {
+    const t = store.getTask(String(id))
+    if (!t?.worktree || t.worktree.removedAt) throw new Error('이 작업에는 워크트리가 없습니다.')
+    return t as typeof t & { worktree: NonNullable<typeof t.worktree> }
+  }
+  const saveWorktree = (id: string, patch: Partial<NonNullable<ReturnType<typeof store.getTask>>['worktree']>) => {
+    const t = liveWorktree(id)
+    const nt = store.updateTask(t.id, { worktree: { ...t.worktree, ...patch } })
+    broadcast('engine:event', { type: 'task', task: nt })
+    return nt
+  }
+  ipcMain.handle('tasks:source', async (_e, id: string) => {
+    const t = liveWorktree(id)
+    const gh = !!(await detectBinary('gh', process.env.PATH ?? '')).path
+    return { ...(await sourceStatus(t.worktree)), gh, prUrl: t.worktree.prUrl, mergedAt: t.worktree.mergedAt }
+  })
+  ipcMain.handle('tasks:commit', async (_e, id: string, message: string) => {
+    const t = liveWorktree(id)
+    if (engine.isRunning(t.id)) throw new Error('실행 중에는 커밋할 수 없습니다. 끝난 뒤에 하세요.')
+    return commitAll(t.worktree.path, String(message ?? ''))
+  })
+  ipcMain.handle('tasks:merge', async (_e, id: string, opts: { squash?: boolean; message?: string }) => {
+    const t = liveWorktree(id)
+    if (engine.isRunning(t.id)) throw new Error('실행 중에는 합칠 수 없습니다.')
+    const r = await mergeIntoTarget(t.worktree, { squash: !!opts?.squash, message: opts?.message })
+    if (r.ok) saveWorktree(t.id, { mergedAt: Date.now(), mergedHead: r.head })
+    return r
+  })
+  ipcMain.handle('tasks:pushPr', async (_e, id: string, opts: { title: string; body?: string; draft?: boolean }) => {
+    const t = liveWorktree(id)
+    if (engine.isRunning(t.id)) throw new Error('실행 중에는 푸시할 수 없습니다.')
+    const gh = (await detectBinary('gh', process.env.PATH ?? '')).path
+    if (!gh) throw new Error('gh CLI가 없어 PR을 만들 수 없습니다 (brew install gh 후 gh auth login).')
+    const st = await sourceStatus(t.worktree)
+    if (st.uncommitted) throw new Error(`커밋 안 된 변경이 ${st.uncommitted}개 있습니다. 먼저 커밋하세요.`)
+    if (!st.commits.length) throw new Error('PR로 보낼 커밋이 없습니다.')
+    await pushBranch(t.worktree)
+    const base = t.worktree.baseBranch && t.worktree.baseBranch !== 'HEAD' ? t.worktree.baseBranch : st.targetBranch
+    const args = ['pr', 'create', '--head', t.worktree.branch, '--base', base, '--title', String(opts?.title || t.title).slice(0, 200), '--body', String(opts?.body ?? '').slice(0, 20000) || `AI Relay Desk 작업: ${t.title}`]
+    if (opts?.draft) args.push('--draft')
+    const out = await new Promise<string>((res, rej) =>
+      execFile(gh, args, { cwd: t.worktree.path, timeout: 120_000, env: process.env }, (e, so, se) => (e ? rej(new Error(`PR 만들기 실패: ${String(se || e.message).trim().slice(-400)}`)) : res(String(so))))
+    )
+    const url = out.match(/https:\/\/\S+/)?.[0]
+    if (url) saveWorktree(t.id, { prUrl: url })
+    return url ?? out.trim()
   })
   ipcMain.handle('tasks:removeWorktree', async (_e, id: string, deleteBranch: boolean) => {
     const t = store.getTask(String(id))

@@ -3,9 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { branchSlug, createTaskWorktree, diffStatSince, fileDiff, listChanges, removeTaskWorktree, repoInfo } from './worktree'
+import { branchSlug, commitAll, createTaskWorktree, diffStatSince, fileDiff, listChanges, mergeIntoTarget, removeTaskWorktree, repoInfo, sourceStatus } from './worktree'
 
-const g = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+process.env.GIT_AUTHOR_NAME = 't'
+process.env.GIT_AUTHOR_EMAIL = 't@t'
+process.env.GIT_COMMITTER_NAME = 't'
+process.env.GIT_COMMITTER_EMAIL = 't@t'
+const g = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' })
 
 function makeRepo() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'relay-wt-')))
@@ -73,5 +77,55 @@ describe('작업별 git 워크트리', () => {
     await expect(createTaskWorktree({ workdir: base, root: join(base, 'w'), id: 'x1', title: 't' })).rejects.toThrow('git 저장소가 아니어서')
     g(base, 'init', '-q', join(base, 'empty'))
     await expect(createTaskWorktree({ workdir: join(base, 'empty'), root: join(base, 'w'), id: 'x1', title: 't' })).rejects.toThrow('커밋이 하나도 없는')
+  })
+})
+
+describe('소스 관리: 커밋 → 원본에 합치기', () => {
+  it('커밋 안 된 변경이 있으면 합치기 거부 → 커밋 → 합치기(--no-ff) → merged', async () => {
+    const { base, repo } = makeRepo()
+    const { info } = await createTaskWorktree({ workdir: repo, root: join(base, 'wts'), id: 'merge0001', title: 'm' })
+    writeFileSync(join(info.path, 'a.txt'), 'one\ntwo\nthree\n')
+    let st = await sourceStatus(info)
+    expect(st).toMatchObject({ uncommitted: 1, commits: [], targetBranch: 'main', targetDirty: 0, merged: false, hasRemote: false })
+    expect(await mergeIntoTarget(info)).toMatchObject({ ok: false, message: expect.stringContaining('커밋 안 된 변경') })
+    await expect(commitAll(info.path, '  ')).rejects.toThrow('메시지')
+    await commitAll(info.path, 'three 추가')
+    await expect(commitAll(info.path, 'again')).rejects.toThrow('커밋할 변경이 없습니다')
+    st = await sourceStatus(info)
+    expect(st.commits.map((c) => c.subject)).toEqual(['three 추가'])
+    // 원본에 추적 중인 파일 변경이 있으면 거부
+    writeFileSync(join(repo, 'gone.txt'), 'dirty\n')
+    expect(await mergeIntoTarget(info)).toMatchObject({ ok: false, message: expect.stringContaining('원본 저장소') })
+    g(repo, 'checkout', '--', 'gone.txt')
+    const r = await mergeIntoTarget(info, { message: 'Merge m' })
+    expect(r.ok).toBe(true)
+    expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('one\ntwo\nthree\n')
+    expect(g(repo, 'log', '-1', '--format=%s').trim()).toBe('Merge m')
+    expect((await sourceStatus(info)).merged).toBe(true)
+  })
+
+  it('squash 합치기는 커밋 하나, 충돌이면 취소하고 원본은 그대로', async () => {
+    const { base, repo } = makeRepo()
+    const a = (await createTaskWorktree({ workdir: repo, root: join(base, 'wts'), id: 'squash001', title: 's' })).info
+    writeFileSync(join(a.path, 'x1.txt'), '1\n')
+    await commitAll(a.path, 'c1')
+    writeFileSync(join(a.path, 'x2.txt'), '2\n')
+    await commitAll(a.path, 'c2')
+    const before = Number(g(repo, 'rev-list', '--count', 'HEAD').trim())
+    expect((await mergeIntoTarget(a, { squash: true, message: 'squash s' })).ok).toBe(true)
+    expect(Number(g(repo, 'rev-list', '--count', 'HEAD').trim())).toBe(before + 1)
+
+    // 충돌: 원본과 워크트리가 같은 줄을 다르게 고침
+    const b = (await createTaskWorktree({ workdir: repo, root: join(base, 'wts'), id: 'confl0001', title: 'c' })).info
+    writeFileSync(join(b.path, 'a.txt'), 'WORKTREE\n')
+    await commitAll(b.path, 'wt change')
+    writeFileSync(join(repo, 'a.txt'), 'ORIGINAL\n')
+    g(repo, 'commit', '-qam', 'orig change')
+    const head = g(repo, 'rev-parse', 'HEAD').trim()
+    const r = await mergeIntoTarget(b)
+    expect(r).toMatchObject({ ok: false, conflicts: ['a.txt'] })
+    expect(g(repo, 'rev-parse', 'HEAD').trim()).toBe(head)
+    expect(g(repo, 'status', '--porcelain').trim()).toBe('')
+    expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('ORIGINAL\n')
   })
 })

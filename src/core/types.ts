@@ -181,6 +181,11 @@ export interface WorktreeInfo {
   createdAt: number
   /** 워크트리를 지운 시각 */
   removedAt?: number
+  /** 원본 브랜치에 합친 시각·결과 커밋 */
+  mergedAt?: number
+  mergedHead?: string
+  /** 만든 PR 주소 */
+  prUrl?: string
 }
 
 /** 변경된 파일 (A 추가, M 수정, D 삭제, ? 새 파일(추적 안 됨)) */

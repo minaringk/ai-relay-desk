@@ -97,6 +97,7 @@ app.whenReady().then(async () => {
   registerDebugIpc(services)
   registerIpc(services)
   const engineHost = new EngineHost(services)
+  app.on('will-quit', () => services.permissions.close())
   registerTaskIpc(services, engineHost)
   const explorer = new ExplorerHost(services, engineHost)
   registerExplorerIpc(services, explorer)

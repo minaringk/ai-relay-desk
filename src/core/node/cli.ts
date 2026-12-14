@@ -52,6 +52,8 @@ export interface CliOptions {
   /** 작업 폴더가 있을 때 셸 명령 실행 권한 */
   commands?: CommandPolicy
   commandAllow?: string[]
+  /** commands='ask'일 때 권한 질문을 앱으로 받아 올 세션을 연다 (claude만) */
+  permissionPrompt?: (ctx: { agent: string; cwd: string }) => Promise<{ args: string[]; env: Record<string, string>; close(): void }>
   /** 실행 중 관찰한 사용 한도 (claude의 rate_limit_event) */
   onLimits?: (g: LimitGroup) => void
 }
@@ -160,7 +162,7 @@ const SPECS: Record<CliType, CliSpec> = {
       // 명령 권한: all → 모든 도구 승인 없이, allowlist → 적은 명령만 허용
       '--permission-mode',
       perm?.policy === 'all' ? 'bypassPermissions' : hasWorkdir ? 'acceptEdits' : 'default',
-      ...(perm?.policy === 'allowlist' && perm.allow.length ? ['--allowedTools', ...perm.allow.map(claudeAllowRule)] : []),
+      ...((perm?.policy === 'allowlist' || perm?.policy === 'ask') && perm.allow.length ? ['--allowedTools', ...perm.allow.map(claudeAllowRule)] : []),
       ...(system ? ['--append-system-prompt', system] : []),
       ...(model ? ['--model', model] : [])
     ],
@@ -310,7 +312,25 @@ export class CliProvider implements Provider {
     }
   }
 
-  run(req: RunRequest, onEvent: (e: StreamEvent) => void, signal: AbortSignal): Promise<RunResult> {
+  async run(req: RunRequest, onEvent: (e: StreamEvent) => void, signal: AbortSignal): Promise<RunResult> {
+    // 물어보기: 허용 목록 밖의 도구는 앱 화면에서 사용자에게 묻는다
+    const ask = this.opts.type === 'cli-claude' && !!req.cwd && this.opts.commands === 'ask' && this.opts.permissionPrompt
+    let session: Awaited<ReturnType<NonNullable<CliOptions['permissionPrompt']>>> | undefined
+    if (ask) {
+      try {
+        session = await ask({ agent: this.opts.label, cwd: req.cwd! })
+      } catch (e) {
+        onEvent({ type: 'status', message: `권한 질문 연결 실패 — 허용 목록 밖 명령은 거부됩니다 (${String(e).slice(0, 80)})` })
+      }
+    }
+    try {
+      return await this.spawnRun(req, onEvent, signal, session?.args ?? [], session?.env ?? {})
+    } finally {
+      session?.close()
+    }
+  }
+
+  private spawnRun(req: RunRequest, onEvent: (e: StreamEvent) => void, signal: AbortSignal, moreArgs: string[], moreEnv: Record<string, string>): Promise<RunResult> {
     const spec = SPECS[this.opts.type]
     const hasWorkdir = !!req.cwd
     const cwd = req.cwd || scratchDir()
@@ -321,6 +341,7 @@ export class CliProvider implements Provider {
         policy: hasWorkdir ? (this.opts.commands ?? 'off') : 'off',
         allow: this.opts.commandAllow ?? []
       }),
+      ...moreArgs,
       ...(this.opts.extraArgs ?? [])
     ]
     const st: ParseState = { text: '', usage: { input: 0, output: 0 }, stopReason: '', streamed: false }
@@ -337,7 +358,7 @@ export class CliProvider implements Provider {
       }
       const child = spawn(this.opts.bin, args, {
         cwd,
-        env: { ...process.env, ...this.opts.env, NO_COLOR: '1', FORCE_COLOR: '0' },
+        env: { ...process.env, ...this.opts.env, ...moreEnv, NO_COLOR: '1', FORCE_COLOR: '0' },
         signal,
         timeout: this.opts.timeoutMs ?? 20 * 60_000
       })

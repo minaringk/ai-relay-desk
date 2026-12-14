@@ -473,21 +473,25 @@ function ExplorerSettingsSection({ settings, save }: { settings: Settings; save:
 
 const COMMAND_HELP: Record<string, Record<CommandPolicy, string>> = {
   'cli-claude': {
+    ask: '아래 목록의 명령은 바로 실행하고, 그 밖의 명령·도구는 실행 전에 이 앱 화면에서 묻습니다.',
     off: '파일 편집만 합니다. npm·git 같은 셸 명령은 거부됩니다.',
     allowlist: '아래에 적은 명령만 승인 없이 실행합니다. 나머지 명령은 거부됩니다.',
     all: '모든 명령과 도구를 승인 없이 실행합니다 (bypassPermissions). git push·파일 삭제도 막지 않습니다.'
   },
   'cli-codex': {
+    ask: '아직 지원하지 않아 "끔"과 같습니다.',
     off: '작업 폴더 샌드박스 안에서는 명령을 실행합니다 (폴더 밖 쓰기·네트워크 차단).',
     allowlist: 'codex는 허용 목록을 지원하지 않아 "끔"과 같습니다.',
     all: '샌드박스 없이 모든 명령을 실행합니다. 네트워크·git push가 가능해집니다.'
   },
   'cli-gemini': {
+    ask: '아직 지원하지 않아 "끔"과 같습니다.',
     off: '파일 편집만 합니다. 셸 명령은 거부됩니다.',
     allowlist: 'gemini는 허용 목록을 지원하지 않아 "끔"과 같습니다.',
     all: '모든 도구를 승인 없이 실행합니다 (yolo).'
   },
   'cli-antigravity': {
+    ask: '아직 지원하지 않아 "끔"과 같습니다.',
     off: '파일 편집만 승인 없이 합니다 (accept-edits).',
     allowlist: 'agy는 허용 목록을 지원하지 않아 "끔"과 같습니다.',
     all: '모든 도구 권한 요청을 승인 없이 처리합니다.'
@@ -496,7 +500,7 @@ const COMMAND_HELP: Record<string, Record<CommandPolicy, string>> = {
 
 /** CLI 작업자의 셸 명령 실행 권한 (작업 폴더가 있는 작업에만 적용) */
 function CommandPolicyField({ cfg, onPatch }: { cfg: ProviderConfig; onPatch: (p: Partial<ProviderConfig>) => void }) {
-  const policy: CommandPolicy = cfg.commands ?? 'off'
+  const policy: CommandPolicy = cfg.commands ?? (cfg.type === 'cli-claude' ? 'ask' : 'off')
   const help = COMMAND_HELP[cfg.type]
   if (!help) return null
   return (
@@ -504,15 +508,16 @@ function CommandPolicyField({ cfg, onPatch }: { cfg: ProviderConfig; onPatch: (p
       <label className="small">
         명령 실행 (작업 폴더가 있는 작업에만 적용)
         <select value={policy} onChange={(e) => onPatch({ commands: e.target.value as CommandPolicy })}>
+          {cfg.type === 'cli-claude' && <option value="ask">물어보기 (추천)</option>}
           <option value="off">끔 (파일 편집만)</option>
           {cfg.type === 'cli-claude' && <option value="allowlist">허용 목록만</option>}
           <option value="all">모두 허용 (위험)</option>
         </select>
       </label>
       <div className="small" style={{ color: policy === 'all' ? 'var(--warn)' : 'var(--muted)' }}>{help[policy]}</div>
-      {policy === 'allowlist' && (
+      {(policy === 'allowlist' || policy === 'ask') && (
         <label className="small">
-          허용할 명령 (쉼표 구분, 앞부분 일치. 예: npm run, npm test, npx, git status, git diff, git add, git commit)
+          {policy === 'ask' ? '묻지 않고 바로 실행할 명령' : '허용할 명령'} (쉼표 구분, 앞부분 일치. 예: npm run, npm test, npx, git status, git diff, git add, git commit)
           <input
             className="mono"
             defaultValue={(cfg.commandAllow ?? []).join(', ')}

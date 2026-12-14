@@ -1,4 +1,5 @@
 // 메인 프로세스 서비스 묶음: 설정, 키, 프로바이더 레지스트리
+import { PermissionBroker, type PermissionAnswer, type PermissionQuestion } from '../core/node/permissionBroker'
 import { app } from 'electron'
 import { join } from 'node:path'
 import { accountEnv, CLI_BINARIES, CliProvider, LOGIN_ARGS, CONFIG_DIR_ENV, splitArgs, type CliType } from '../core/node/cli'
@@ -64,6 +65,9 @@ export class Services {
   private limitsFile: JsonFile<Record<string, AccountLimits>>
   private limitsCache: Record<string, AccountLimits>
   limitsListeners: ((all: AccountLimits[]) => void)[] = []
+  /** CLI 작업자의 권한 질문을 화면에 띄우는 함수 (EngineHost가 연결) */
+  permissionAsk?: (q: PermissionQuestion, signal: AbortSignal) => Promise<PermissionAnswer>
+  readonly permissions = new PermissionBroker({ ask: (q, signal) => (this.permissionAsk ? this.permissionAsk(q, signal) : Promise.resolve('deny')) })
 
   constructor() {
     this.dataDir = app.getPath('userData')
@@ -83,7 +87,9 @@ export class Services {
           bin: path,
           models: cfg.models,
           extraArgs: splitArgs(cfg.cliArgs),
-          commands: cfg.commands === 'allowlist' || cfg.commands === 'all' ? cfg.commands : 'off',
+          // claude 기본은 '물어보기' (앱 화면에서 승인). 그 외 CLI는 끔
+          commands: ['ask', 'allowlist', 'all', 'off'].includes(cfg.commands ?? '') ? cfg.commands : cfg.type === 'cli-claude' ? 'ask' : 'off',
+          permissionPrompt: (ctx) => this.permissions.open(ctx),
           commandAllow: Array.isArray(cfg.commandAllow) ? cfg.commandAllow.filter((x) => typeof x === 'string' && x.trim()) : [],
           env: accountEnv(cfg.type as CliType, cfg.configDir),
           // claude: 실행할 때마다 스트림에 오는 사용 한도를 잔여량으로 기록

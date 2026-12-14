@@ -39,7 +39,7 @@ const bridge = (window as unknown as { api: Bridge }).api
 const call = <T,>(channel: string, ...args: unknown[]) => bridge.invoke(channel, ...args) as Promise<T>
 
 export const api = {
-  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'explorer:event' | 'limits:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
+  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
   settings: {
     get: () => call<Settings>('settings:get'),
     set: (s: Settings) => call<Settings>('settings:set', s)
@@ -87,9 +87,14 @@ export interface UsageRow {
 }
 export interface ApprovalRequest {
   id: string
-  taskId: string
+  /** command: Tester loop 검증 명령, tool: CLI 작업자의 도구 사용 권한 질문 */
+  kind: 'command' | 'tool'
+  taskId?: string
   command: string
   cwd: string
+  agent?: string
+  tool?: string
+  detail?: string
 }
 export type { EngineEvent }
 
@@ -106,7 +111,7 @@ export const tasks = {
   remove: (id: string) => call<void>('tasks:delete', id),
   setLedger: (id: string, ledger: string) => call<void>('tasks:setLedger', id, ledger),
   rename: (id: string, title: string) => call<void>('tasks:rename', id, title),
-  respondApproval: (id: string, ok: boolean) => call<void>('approval:respond', id, ok)
+  respondApproval: (id: string, answer: 'allow' | 'always' | 'deny') => call<void>('approval:respond', id, answer)
 }
 
 export const usage = {

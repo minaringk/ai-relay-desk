@@ -104,6 +104,22 @@ export function copilotAllowRule(entry: string): string {
   return /\s/.test(e) ? `shell(${e})` : `shell(${e}:*)`
 }
 
+/** 작업 폴더 밖에서 읽기를 허락할 폴더 (첨부 파일 등) → CLI별 인자. codex는 샌드박스에서도 읽기는 되므로 생략 */
+export function extraDirArgs(type: CliType, dirs: string[] | undefined): string[] {
+  const list = (dirs ?? []).filter(Boolean)
+  if (!list.length) return []
+  switch (type) {
+    case 'cli-claude':
+    case 'cli-copilot':
+    case 'cli-cursor':
+      return list.flatMap((d) => ['--add-dir', d])
+    case 'cli-gemini':
+      return list.flatMap((d) => ['--include-directories', d])
+    default:
+      return []
+  }
+}
+
 const num = (v: unknown) => (typeof v === 'number' ? v : 0)
 
 function joinMessages(req: RunRequest): string {
@@ -444,7 +460,7 @@ export class CliProvider implements Provider {
       }
     }
     try {
-      return await this.spawnRun(req, onEvent, signal, session?.args ?? [], session?.env ?? {})
+      return await this.spawnRun(req, onEvent, signal, [...(session?.args ?? []), ...extraDirArgs(this.opts.type, req.extraDirs)], session?.env ?? {})
     } finally {
       session?.close()
     }

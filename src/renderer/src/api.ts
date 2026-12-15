@@ -74,8 +74,8 @@ export const api = {
 }
 
 // ---------- 작업 ----------
-import type { DiffFile, Task, TaskConfig, TimelineItem, RoleName, WorktreeInfo } from '@core/types'
-export type { DiffFile, WorktreeInfo }
+import type { Attachment, DiffFile, Task, TaskConfig, TimelineItem, RoleName, WorktreeInfo } from '@core/types'
+export type { Attachment, DiffFile, WorktreeInfo }
 import type { EngineEvent } from '@core/engine'
 
 export type TaskWithRun = Task & { running: boolean }
@@ -118,7 +118,11 @@ export const tasks = {
   pushPr: (id: string, opts: { title: string; body?: string; draft?: boolean }) => call<string>('tasks:pushPr', id, opts),
   openFolder: (id: string, how: 'finder' | 'editor' | 'terminal') => call<string>('tasks:openFolder', id, how),
   /** 실행 중이면 대기열에 들어가고 지금 차례가 끝나면 이어서 보내짐. text 생략 = 대기열만 이어서 보내기 */
-  send: (id: string, text?: string) => call<void>('tasks:send', id, text),
+  send: (id: string, text?: string, attachments?: Attachment[]) => call<void>('tasks:send', id, text, attachments),
+  /** 즉시 보내기: 실행 중이면 지금 차례를 멈추고 바로 보냄 */
+  sendNow: (id: string, text: string, attachments?: Attachment[]) => call<void>('tasks:sendNow', id, text, attachments),
+  /** 대기열 항목을 지금 바로 보내기 */
+  queueNow: (id: string, index: number) => call<void>('tasks:queueNow', id, index),
   unqueue: (id: string, index: number) => call<void>('tasks:unqueue', id, index),
   stop: (id: string) => call<void>('tasks:stop', id),
   handoff: (id: string, role?: RoleName) => call<void>('tasks:handoff', id, role),
@@ -307,4 +311,17 @@ export const hooksApi = {
   get: () => call<{ hooks: Hook[]; log: HookRun[] }>('hooks:get'),
   save: (list: Hook[]) => call<Hook[]>('hooks:save', list),
   test: (hook: Hook) => call<HookRun>('hooks:test', hook)
+}
+
+// ---------- 첨부 ----------
+const toBase64 = async (f: Blob) => {
+  const bytes = new Uint8Array(await f.arrayBuffer())
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(bin)
+}
+export const attach = {
+  /** 파일(또는 붙여 넣은 이미지)을 앱 첨부 폴더에 저장 */
+  save: async (scope: string, f: File) => call<Attachment>('attach:save', scope, f.name || `pasted-${Date.now()}.png`, await toBase64(f), f.type || undefined),
+  preview: (path: string) => call<string | undefined>('attach:preview', path)
 }

@@ -55,7 +55,8 @@ export class EngineHost {
       approveCommand: (r) => this.askApproval(r),
       runCommand: (cmd, cwd, signal) => runInWorkdir(cmd, cwd, cwd, signal),
       gitDiffStat: (cwd, base) => diffStatSince(cwd, base),
-      quotaGroupOf: (ref) => s.quotaGroupOf(ref)
+      quotaGroupOf: (ref) => s.quotaGroupOf(ref),
+      attachmentDirs: (taskId) => s.attachments.dirsFor(taskId)
     })
     s.permissionAsk = (q, signal) => this.askTool(q, signal)
   }

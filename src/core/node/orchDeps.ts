@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import type { Engine } from '../engine'
 import type { OrchDeps } from '../orchestrator'
 import type { Store } from '../store'
-import { commitAll, createTaskWorktree, mergeIntoTarget, removeTaskWorktree } from './worktree'
+import { commitAll, createTaskWorktree, diffStatSince, mergeIntoTarget, removeTaskWorktree } from './worktree'
 
 const git = (cwd: string, args: string[]) => new Promise<void>((r, j) => execFile('git', args, { cwd, timeout: 60_000 }, (e) => (e ? j(e) : r())))
 
@@ -27,6 +27,7 @@ export function nodeOrchDeps(engine: Engine, store: Store, worktreeRoot: string)
       await git(dir, ['reset', '--hard', '-q'])
       await git(dir, ['clean', '-fdq'])
     },
+    diffStat: (dir, base) => diffStatSince(dir, base),
     assistantItems: (id) =>
       store
         .listItems(id)

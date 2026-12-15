@@ -126,6 +126,7 @@ export const tasks = {
   setLedger: (id: string, ledger: string) => call<void>('tasks:setLedger', id, ledger),
   rename: (id: string, title: string) => call<void>('tasks:rename', id, title),
   setMemo: (id: string, text: string) => call<void>('tasks:setMemo', id, text),
+  setFlow: (id: string, flow: 'relay' | 'crosscheck' | 'tester', opts: { reviewerChain?: string[]; verifyCommand?: string } = {}) => call<Task>('tasks:setFlow', id, flow, opts),
   respondApproval: (id: string, answer: 'allow' | 'always' | 'deny') => call<void>('approval:respond', id, answer)
 }
 
@@ -242,9 +243,11 @@ export const term = {
 // ---------- 오케스트레이션 ----------
 export type { OrchState, OrchSubtask } from '@core/types'
 export const orch = {
-  create: (input: { title?: string; goal: string; workdir: string; plannerChain: string[]; workerChain: string[]; maxParallel?: number; verifyCommand?: string }) => call<Task>('orch:create', input),
+  create: (input: { title?: string; goal: string; workdir: string; plannerChain: string[]; workerChain: string[]; maxParallel?: number; verifyCommand?: string; subtaskFlow?: 'relay' | 'crosscheck' | 'tester'; reviewerChain?: string[]; finalReview?: boolean }) => call<Task>('orch:create', input),
+  /** 최종 교차 검증 FAIL 뒤: 수정 작업 추가 / 다시 검증 / 그대로 완료 */
+  resolveReview: (id: string, action: 'fix' | 'rerun' | 'accept') => call<void>('orch:resolveReview', id, action),
   replan: (id: string) => call<void>('orch:replan', id),
-  approve: (id: string, subtasks: { key: string; title: string; instructions: string; dependsOn: string[] }[]) => call<void>('orch:approve', id, subtasks),
+  approve: (id: string, subtasks: { key: string; title: string; instructions: string; dependsOn: string[]; flow?: 'relay' | 'crosscheck' | 'tester' }[]) => call<void>('orch:approve', id, subtasks),
   resolve: (id: string, key: string, action: 'retry' | 'skip' | 'resolved') => call<void>('orch:resolve', id, key, action),
   stop: (id: string) => call<void>('orch:stop', id),
   /** 하위 작업의 질문에 답하기 */

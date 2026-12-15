@@ -3,7 +3,8 @@
 // → 충돌·실패는 사람이 결정(다시 / 건너뛰기 / 직접 해결) → 모두 끝나면 통합 워크트리를 원본에 합치는 것은 사람이.
 // git·파일 작업은 deps로 주입한다 (테스트는 실제 git 임시 저장소 + Mock 모델).
 import { extractNotes, type Engine } from './engine'
-import type { OrchState, OrchSubtask, Task, WorktreeInfo } from './types'
+import { parseVerdict } from './prompts'
+import type { OrchState, OrchSubtask, SubtaskFlow, Task, TaskConfig, WorktreeInfo } from './types'
 
 export interface OrchDeps {
   engine: Engine
@@ -19,6 +20,8 @@ export interface OrchDeps {
   resetClean(dir: string): Promise<void>
   /** 작업 타임라인의 마지막 모델 답 (계획 JSON 읽기용) */
   lastAssistantText(taskId: string): string | undefined
+  /** 통합 워크트리의 기준 대비 바뀐 파일 요약 (최종 검증 프롬프트용) */
+  diffStat?(dir: string, base: string): Promise<string>
   /** 작업 타임라인의 모델 답들 (공유 메모 읽기용) */
   assistantItems(taskId: string): { id: string; content: string }[]
 }
@@ -123,6 +126,41 @@ export function childPrompt(parent: Task, s: OrchSubtask, depResults: { title: s
   ].join('\n')
 }
 
+/** 하위 작업의 흐름 → 작업 설정. tester는 검증 명령, crosscheck는 리뷰 모델이 없으면 relay로 */
+export function subtaskFlowOf(o: OrchState, s?: Pick<OrchSubtask, 'flow'>): SubtaskFlow {
+  const f = s?.flow ?? o.subtaskFlow ?? (o.verifyCommand?.trim() ? 'tester' : 'relay')
+  if (f === 'tester' && !o.verifyCommand?.trim()) return 'relay'
+  if (f === 'crosscheck' && !o.reviewerChain?.filter(Boolean).length) return 'relay'
+  return f
+}
+
+export function subtaskConfig(o: OrchState, s?: Pick<OrchSubtask, 'flow'>): TaskConfig {
+  const worker = { chain: o.workerChain }
+  switch (subtaskFlowOf(o, s)) {
+    case 'tester':
+      return { flow: 'tester', verifyCommand: o.verifyCommand!.trim(), maxRounds: 3, roles: { worker } }
+    case 'crosscheck':
+      return { flow: 'crosscheck', maxRounds: 3, roles: { worker, reviewer: { chain: o.reviewerChain!.filter(Boolean) } } }
+    default:
+      return { flow: 'relay', roles: { worker } }
+  }
+}
+
+export function finalReviewPrompt(parent: Task, diffStat: string): string {
+  const subs = (parent.orch?.subtasks ?? []).filter((s) => s.status === 'merged').map((s) => `- ${s.title}`)
+  return [
+    'ORCHESTRATION FINAL REVIEW',
+    '너는 REVIEWER다. 여러 작업자가 나눠서 만든 결과가 하나의 통합 브랜치에 합쳐졌다. 이 폴더(통합 워크트리)의 파일을 읽고 목표가 제대로 이뤄졌는지 검토해라.',
+    '파일을 고치지 말고 읽기만 해라. 필요하면 git diff로 바뀐 내용을 봐라.',
+    '확인할 것: 요구사항 누락, 하위 작업끼리 맞지 않는 부분(이름·인터페이스 불일치, 중복), 버그, 테스트·문서 누락.',
+    '응답 첫 줄은 반드시 "VERDICT: PASS" 또는 "VERDICT: FAIL". FAIL이면 고칠 것을 구체적인 bullet로 적어라(이 목록이 그대로 수정 작업 지시가 된다). 사소한 취향 문제만 남았다면 PASS.',
+    '',
+    `# 목표\n${parent.goal}`,
+    subs.length ? `\n# 합쳐진 하위 작업\n${subs.join('\n')}` : '',
+    diffStat ? `\n# 바뀐 파일 (기준 대비)\n${diffStat}` : ''
+  ].join('\n')
+}
+
 /**
  * 오케스트레이션 진행기. 상태는 부모 Task.orch에 저장되고, 메서드는 사람의 결정·하위 작업 완료 때 불린다.
  * 같은 부모에 대한 작업은 순서대로 처리한다(잠금).
@@ -170,12 +208,12 @@ export class Orchestrator {
   }
 
   /** 2단계: 사람이 고친 계획을 승인 → 실행 시작 */
-  approve(id: string, subtasks: Pick<OrchSubtask, 'key' | 'title' | 'instructions' | 'dependsOn'>[]): Promise<void> {
+  approve(id: string, subtasks: (Pick<OrchSubtask, 'key' | 'title' | 'instructions' | 'dependsOn'> & { flow?: SubtaskFlow })[]): Promise<void> {
     return this.lock(id, async () => {
       const t = this.get(id)
       if (t.orch.phase !== 'review') throw new Error('지금은 계획을 승인할 단계가 아닙니다.')
       const clean = subtasks
-        .map((s, i) => ({ key: String(s.key || `t${i + 1}`).replace(/[^a-z0-9-]/gi, '').toLowerCase() || `t${i + 1}`, title: String(s.title).trim(), instructions: String(s.instructions).trim(), dependsOn: (s.dependsOn ?? []).map(String), status: 'waiting' as const }))
+        .map((s, i) => ({ key: String(s.key || `t${i + 1}`).replace(/[^a-z0-9-]/gi, '').toLowerCase() || `t${i + 1}`, title: String(s.title).trim(), instructions: String(s.instructions).trim(), dependsOn: (s.dependsOn ?? []).map(String), status: 'waiting' as const, ...(s.flow && ['relay', 'crosscheck', 'tester'].includes(s.flow) ? { flow: s.flow } : {}) }))
         .filter((s) => s.title && s.instructions)
         .slice(0, MAX_SUBTASKS)
       if (!clean.length) throw new Error('하위 작업이 하나 이상 필요합니다.')
@@ -184,7 +222,7 @@ export class Orchestrator {
       for (const s of clean) s.dependsOn = s.dependsOn.filter((d) => keys.has(d) && d !== s.key)
       const cyc = findCycle(clean)
       if (cyc) throw new Error(`의존 관계가 순환합니다: ${cyc.join(' → ')}`)
-      this.save(id, { ...t.orch, phase: 'running', subtasks: clean, gate: undefined, planError: undefined })
+      this.save(id, { ...t.orch, phase: 'running', subtasks: clean, gate: undefined, planError: undefined, review: undefined })
     }).then(() => this.schedule(id))
   }
 
@@ -193,6 +231,8 @@ export class Orchestrator {
     return this.lock(id, async () => {
       const t = this.get(id)
       if (t.orch.phase !== 'running' && t.orch.phase !== 'gate') return
+      // 최종 검증 FAIL을 기다리는 중에는 새로 시작하지 않음 (사람이 수정 작업 추가를 고르면 다시 running)
+      if (t.orch.gate?.kind === 'review') return
       const done = new Set(t.orch.subtasks.filter((s) => s.status === 'merged' || s.status === 'skipped').map((s) => s.key))
       let running = t.orch.subtasks.filter((s) => s.status === 'running' || s.status === 'merging').length
       for (const s of t.orch.subtasks) {
@@ -210,14 +250,13 @@ export class Orchestrator {
     const s = parent.orch.subtasks.find((x) => x.key === key)!
     try {
       const { info, workdir } = await this.d.createChildWorktree(parent, s.title)
-      const verify = parent.orch.verifyCommand?.trim()
       const child = this.d.engine.createTask({
         title: `${parent.title} › ${s.title}`.slice(0, 80),
         goal: s.instructions,
         workdir,
         worktree: info,
         parentId: id,
-        config: verify ? { flow: 'tester', verifyCommand: verify, maxRounds: 3, roles: { worker: { chain: parent.orch.workerChain } } } : { flow: 'relay', roles: { worker: { chain: parent.orch.workerChain } } }
+        config: subtaskConfig(parent.orch, s)
       })
       this.setSub(id, key, { status: 'running', taskId: child.id, note: undefined })
       // 실행은 기다리지 않는다 (병렬). 끝나면 onChildFinished
@@ -364,6 +403,11 @@ export class Orchestrator {
         this.save(id, { ...t.orch, phase: 'review', planError: '앱이 종료되어 계획이 중단됐습니다. 다시 계획하세요.', gate: { kind: 'plan', message: '다시 계획하거나 직접 하위 작업을 적으세요.' } })
         continue
       }
+      if (t.orch.phase === 'reviewing') {
+        this.save(id, { ...t.orch, phase: 'running', review: { ...t.orch.review!, taskId: undefined, verdict: 'FAIL', text: '앱이 종료되어 최종 검증이 중단됐습니다. 다시 검증하거나 그대로 완료하세요.' } })
+        this.updatePhase(id)
+        continue
+      }
       let changed = false
       const subtasks = t.orch.subtasks.map((s) => {
         if (s.status !== 'running' && s.status !== 'merging') return s
@@ -377,17 +421,84 @@ export class Orchestrator {
     }
   }
 
+  /** 최종 교차 검증: 리뷰 모델이 통합 워크트리를 읽고 VERDICT를 낸다 (파일은 고치지 않음) */
+  private startFinalReview(id: string): Promise<void> {
+    return this.lock(id, async () => {
+      const t = this.get(id)
+      if (t.orch.phase === 'reviewing' || !t.worktree) return
+      const round = (t.orch.review?.round ?? 0) + 1
+      const stat = (await this.d.diffStat?.(t.worktree.path, t.worktree.baseCommit).catch(() => '')) ?? ''
+      const rv = this.d.engine.createTask({
+        title: `${t.title} › 최종 교차 검증 ${round}회차`.slice(0, 80),
+        goal: '통합본 교차 검증',
+        workdir: t.worktree.path,
+        parentId: id,
+        config: { flow: 'relay', roles: { worker: { chain: t.orch.reviewerChain!.filter(Boolean) } } }
+      })
+      this.save(id, { ...t.orch, phase: 'reviewing', gate: undefined, review: { round, taskId: rv.id } })
+      void this.d.engine
+        .send(rv.id, finalReviewPrompt(t, stat))
+        .catch(() => undefined)
+        .then(() => this.onReviewFinished(id, rv.id))
+    })
+  }
+
+  private onReviewFinished(id: string, reviewTaskId: string): Promise<void> {
+    return this.lock(id, async () => {
+      const t = this.get(id)
+      if (t.orch.review?.taskId !== reviewTaskId) return
+      // 리뷰 모델이 실수로 고친 파일 되돌리기 (통합 워크트리는 앱이 관리)
+      if (t.worktree) await this.d.resetClean(t.worktree.path).catch(() => undefined)
+      const rv = this.d.engine.getTask(reviewTaskId)
+      const text = this.d.lastAssistantText(reviewTaskId) ?? ''
+      const verdict = rv?.status === 'done' ? parseVerdict(text) : undefined
+      const review = { ...t.orch.review!, taskId: undefined, verdict: verdict ?? 'FAIL', text: verdict ? text.slice(0, 8000) : rv?.status === 'done' ? `리뷰 답에서 VERDICT를 찾지 못했습니다. 다시 검증하거나 그대로 완료하세요.\n\n${text.slice(0, 6000)}` : `리뷰 실행이 끝나지 못했습니다 (${rv?.status ?? '없음'}). 다시 검증하거나 그대로 완료하세요.` }
+      this.save(id, { ...t.orch, phase: 'running', review })
+      this.updatePhase(id)
+    })
+  }
+
+  /** 최종 검증 FAIL 뒤 사람의 결정: 지적 사항을 수정 작업으로 추가 / 다시 검증 / 그대로 완료 */
+  resolveReview(id: string, action: 'fix' | 'rerun' | 'accept'): Promise<void> {
+    return this.lock(id, async () => {
+      const t = this.get(id)
+      const r = t.orch.review
+      if (!r || r.verdict !== 'FAIL' || t.orch.phase !== 'gate') throw new Error('최종 검증 결과를 기다리는 단계가 아닙니다.')
+      if (action === 'accept') this.save(id, { ...t.orch, review: { ...r, accepted: true } })
+      else if (action === 'rerun') this.save(id, { ...t.orch, phase: 'running', review: { ...r, verdict: undefined } })
+      else {
+        const key = `fix-${r.round}`
+        const fix: OrchSubtask = { key, title: `최종 검증 반영 (${r.round}회차)`, instructions: `통합본 최종 교차 검증에서 나온 지적 사항을 모두 고쳐라.\n\n${(r.text ?? '').replace(/^.*VERDICT.*$/im, '').trim()}`, dependsOn: [], status: 'waiting' }
+        this.save(id, { ...t.orch, phase: 'running', gate: undefined, subtasks: [...t.orch.subtasks.filter((s) => s.key !== key), fix], review: { ...r, verdict: undefined } })
+      }
+    }).then(() => (action === 'accept' ? this.updatePhaseLocked(id) : this.schedule(id)))
+  }
+
   /** 진행 상황에 따라 단계와 사람 결정(gate)을 정한다 */
   private updatePhase(id: string): void {
     const t = this.get(id)
     const subs = t.orch.subtasks
-    if (t.orch.phase === 'stopped' || t.orch.phase === 'review' || t.orch.phase === 'planning') return
+    if (t.orch.phase === 'stopped' || t.orch.phase === 'review' || t.orch.phase === 'planning' || t.orch.phase === 'reviewing') return
     const active = subs.some((s) => s.status === 'running' || s.status === 'merging')
     const stuck = subs.find((s) => s.status === 'asking') ?? subs.find((s) => s.status === 'conflict' || s.status === 'failed')
     const finished = subs.every((s) => s.status === 'merged' || s.status === 'skipped')
     let orch: OrchState = t.orch
-    if (finished) orch = { ...t.orch, phase: 'done', gate: { kind: 'final', message: '모든 하위 작업이 통합 브랜치에 합쳐졌습니다. 변경 사항을 확인하고 원본에 합치거나 PR을 만드세요.' } }
-    else if (stuck) {
+    if (finished) {
+      const r = t.orch.review
+      const wantReview = !!t.orch.finalReview && !!t.orch.reviewerChain?.filter(Boolean).length && subs.some((s) => s.status === 'merged')
+      if (wantReview && !r?.accepted && !r?.verdict) {
+        // 아직 검증 전(또는 수정 작업·다시 검증 뒤) → 최종 교차 검증 시작
+        void this.startFinalReview(id)
+        return
+      }
+      if (wantReview && !r?.accepted && r?.verdict === 'FAIL') orch = { ...t.orch, phase: 'gate', gate: { kind: 'review', message: '최종 교차 검증 FAIL — 지적 사항을 수정 작업으로 추가하거나, 다시 검증하거나, 그대로 완료할 수 있습니다.' } }
+      else
+        orch = {
+          ...t.orch,
+          phase: 'done',
+          gate: { kind: 'final', message: r?.verdict === 'PASS' ? `최종 교차 검증 PASS (${r.round}회차). 변경 사항을 확인하고 원본에 합치거나 PR을 만드세요.` : '모든 하위 작업이 통합 브랜치에 합쳐졌습니다. 변경 사항을 확인하고 원본에 합치거나 PR을 만드세요.' }
+        }
+    } else if (stuck) {
       // 다른 작업이 아직 돌고 있으면 계속 진행하고, 사람이 결정할 것만 표시
       orch = { ...t.orch, phase: active ? 'running' : 'gate', gate: { kind: stuck.status === 'asking' ? 'question' : stuck.status === 'conflict' ? 'conflict' : 'failed', subKey: stuck.key, message: stuck.status === 'asking' ? `${stuck.title}의 작업자가 묻습니다: ${stuck.note ?? ''}` : `${stuck.title}: ${stuck.note ?? stuck.status}` } }
     } else if (t.orch.gate?.kind !== 'plan') orch = { ...t.orch, phase: 'running', gate: undefined }

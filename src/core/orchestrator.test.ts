@@ -252,3 +252,88 @@ describe('에이전트끼리 대화 (공유 메모판)', () => {
     expect(p.orch!.subtasks.every((s) => s.status === 'merged')).toBe(true)
   })
 })
+
+describe('흐름 연결: 하위 작업 Cross-check + 최종 교차 검증', () => {
+  it('하위 작업은 Cross-check(리뷰어 FAIL→수정→PASS)로 실행, 합쳐진 뒤 최종 검증 FAIL → 수정 작업 추가 → 다시 검증 PASS', async () => {
+    const { base, r } = repo()
+    const reviews: string[] = []
+    let finalCalls = 0
+    const planner = new MockProvider({ id: 'planner', script: () => ({ text: planJson([{ key: 'a', title: 'A', instructions: 'a.js를 a2로', dependsOn: [] }]) }) })
+    const worker = new MockProvider({
+      id: 'worker',
+      script: (req) => {
+        const msg = last(req)
+        if (req.cwd && /# 네 하위 작업: A/.test(msg)) writeFileSync(join(req.cwd, 'a.js'), 'a2\n')
+        if (req.cwd && msg.includes('최종 교차 검증에서 나온 지적 사항')) writeFileSync(join(req.cwd, 'b.js'), 'b-fixed\n')
+        return { text: '완료' }
+      }
+    })
+    const reviewer = new MockProvider({
+      id: 'reviewer',
+      script: (req) => {
+        const msg = last(req)
+        if (msg.includes('ORCHESTRATION FINAL REVIEW')) {
+          finalCalls++
+          return { text: finalCalls === 1 ? 'VERDICT: FAIL\n- b.js도 고쳐야 함' : 'VERDICT: PASS\n좋음' }
+        }
+        reviews.push(msg)
+        return { text: reviews.length === 1 ? 'VERDICT: FAIL\n- 주석 추가' : 'VERDICT: PASS' }
+      }
+    })
+    const h = makeHarness([planner, worker, reviewer])
+    const { info, workdir } = await createTaskWorktree({ workdir: r, root: join(base, 'wts'), id: crypto.randomUUID(), title: 'flow' })
+    const parent = h.engine.createTask({
+      title: '흐름 연결',
+      goal: 'a와 b 수정',
+      workdir,
+      worktree: info,
+      config: { flow: 'relay', roles: { worker: { chain: ['planner:p'] } } },
+      orch: { phase: 'planning', workerChain: ['worker:w'], maxParallel: 2, subtasks: [], subtaskFlow: 'crosscheck', reviewerChain: ['reviewer:r'], finalReview: true }
+    })
+    const o = new Orchestrator(nodeOrchDeps(h.engine, h.store, join(base, 'wts')))
+    await o.plan(parent.id)
+    await o.approve(parent.id, h.store.getTask(parent.id)!.orch!.subtasks)
+    await until(() => h.store.getTask(parent.id)!.orch!.gate?.kind === 'review', 10000)
+    let p = h.store.getTask(parent.id)!
+    // 하위 작업은 Cross-check로 실행: 리뷰 2회(FAIL → PASS)
+    const child = h.store.getTask(p.orch!.subtasks[0].taskId!)!
+    expect(child.config.flow).toBe('crosscheck')
+    expect(reviews).toHaveLength(2)
+    expect(p.orch!.review).toMatchObject({ round: 1, verdict: 'FAIL' })
+    expect(p.orch!.phase).toBe('gate')
+    // 수정 작업 추가 → 실행·합치기 → 2회차 검증 PASS → 완료
+    await o.resolveReview(parent.id, 'fix')
+    await until(() => h.store.getTask(parent.id)!.orch!.phase === 'done', 10000)
+    p = h.store.getTask(parent.id)!
+    expect(p.orch!.subtasks.map((s) => `${s.key}:${s.status}`)).toEqual(['a:merged', 'fix-1:merged'])
+    expect(p.orch!.review).toMatchObject({ round: 2, verdict: 'PASS' })
+    expect(p.orch!.gate?.message).toContain('PASS (2회차)')
+    expect(readFileSync(join(info.path, 'b.js'), 'utf8')).toBe('b-fixed\n')
+    expect(finalCalls).toBe(2)
+  })
+
+  it('최종 검증 FAIL → 그대로 완료, 흐름 결정 규칙', async () => {
+    const { subtaskFlowOf } = await import('./orchestrator')
+    const o = { phase: 'running' as const, workerChain: ['w'], maxParallel: 1, subtasks: [] }
+    expect(subtaskFlowOf(o)).toBe('relay')
+    expect(subtaskFlowOf({ ...o, verifyCommand: 'npm test' })).toBe('tester')
+    expect(subtaskFlowOf({ ...o, subtaskFlow: 'crosscheck' })).toBe('relay') // 리뷰 모델 없으면 relay
+    expect(subtaskFlowOf({ ...o, subtaskFlow: 'crosscheck', reviewerChain: ['r'] }, { flow: 'tester' })).toBe('relay') // 검증 명령 없으면 relay
+    expect(subtaskFlowOf({ ...o, subtaskFlow: 'relay', reviewerChain: ['r'] }, { flow: 'crosscheck' })).toBe('crosscheck')
+
+    const { base, r } = repo()
+    const planner = new MockProvider({ id: 'planner', script: () => ({ text: planJson([{ key: 'a', title: 'A', instructions: 'x', dependsOn: [] }]) }) })
+    const worker = new MockProvider({ id: 'worker', script: (req) => (req.cwd && writeFileSync(join(req.cwd, 'a.js'), 'z\n'), { text: 'ok' }) })
+    const reviewer = new MockProvider({ id: 'reviewer', script: () => ({ text: 'VERDICT: FAIL\n- 별로' }) })
+    const h = makeHarness([planner, worker, reviewer])
+    const { info, workdir } = await createTaskWorktree({ workdir: r, root: join(base, 'wts'), id: crypto.randomUUID(), title: 'acc' })
+    const parent = h.engine.createTask({ title: 'p', goal: 'g', workdir, worktree: info, config: { flow: 'relay', roles: { worker: { chain: ['planner:p'] } } }, orch: { phase: 'planning', workerChain: ['worker:w'], maxParallel: 1, subtasks: [], reviewerChain: ['reviewer:r'], finalReview: true } })
+    const orch = new Orchestrator(nodeOrchDeps(h.engine, h.store, join(base, 'wts')))
+    await orch.plan(parent.id)
+    await orch.approve(parent.id, h.store.getTask(parent.id)!.orch!.subtasks)
+    await until(() => h.store.getTask(parent.id)!.orch!.gate?.kind === 'review', 8000)
+    await orch.resolveReview(parent.id, 'accept')
+    await until(() => h.store.getTask(parent.id)!.orch!.phase === 'done', 4000)
+    expect(h.store.getTask(parent.id)!.orch!.review).toMatchObject({ verdict: 'FAIL', accepted: true })
+  })
+})

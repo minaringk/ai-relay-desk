@@ -12,9 +12,10 @@ const STATUS: Record<OrchSubtask['status'], { label: string; cls: string }> = {
   conflict: { label: '충돌', cls: 'bad' },
   skipped: { label: '건너뜀', cls: 'skipped' }
 }
-const PHASE: Record<string, string> = { planning: '계획 중', review: '계획 확인', running: '실행 중', gate: '결정 필요', done: '완료', stopped: '중지됨' }
+const PHASE: Record<string, string> = { planning: '계획 중', review: '계획 확인', running: '실행 중', gate: '결정 필요', reviewing: '최종 교차 검증 중', done: '완료', stopped: '중지됨' }
+const FLOW_LABEL: Record<string, string> = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester' }
 
-type Draft = { key: string; title: string; instructions: string; dependsOn: string[] }
+type Draft = { key: string; title: string; instructions: string; dependsOn: string[]; flow?: 'relay' | 'crosscheck' | 'tester' }
 
 /** 오케스트레이션 부모 작업: 계획 확인·승인 → 하위 작업 진행 → 충돌·실패 결정 → 완료 */
 export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; openTask: (id: string) => void; showChanges: () => void }) {
@@ -26,7 +27,7 @@ export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; 
   // 계획이 새로 오면 편집본을 갈아끼운다
   const planKey = o.phase === 'review' ? JSON.stringify(o.subtasks.map((s) => [s.key, s.title])) + (o.planError ?? '') : ''
   useEffect(() => {
-    if (o.phase === 'review') setDraft(o.subtasks.map((s) => ({ key: s.key, title: s.title, instructions: s.instructions, dependsOn: [...s.dependsOn] })))
+    if (o.phase === 'review') setDraft(o.subtasks.map((s) => ({ key: s.key, title: s.title, instructions: s.instructions, dependsOn: [...s.dependsOn], flow: s.flow })))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planKey])
 
@@ -42,6 +43,7 @@ export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; 
     }
   }
   const patch = (i: number, p: Partial<Draft>) => setDraft((d) => d.map((x, j) => (j === i ? { ...x, ...p } : x)))
+  const defFlow = o.subtaskFlow ?? (o.verifyCommand ? 'tester' : 'relay')
   const counts = o.subtasks.reduce<Record<string, number>>((a, s) => ((a[s.status] = (a[s.status] ?? 0) + 1), a), {})
 
   return (
@@ -51,7 +53,7 @@ export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; 
         <strong>오케스트레이션</strong>
         <span className={`orch-phase ${o.phase}`}>{PHASE[o.phase]}</span>
         <span className="muted small">
-          동시 {o.maxParallel}개{o.verifyCommand ? ` · 검증 ${o.verifyCommand}` : ''}
+          동시 {o.maxParallel}개 · 기본 {FLOW_LABEL[defFlow]}{o.verifyCommand ? ` · 검증 ${o.verifyCommand}` : ''}{o.finalReview ? ' · 최종 교차 검증' : ''}
           {o.subtasks.length > 0 && o.phase !== 'review' ? ` · 합쳐짐 ${(counts.merged ?? 0) + (counts.skipped ?? 0)}/${o.subtasks.length}` : ''}
         </span>
         <div style={{ flex: 1 }} />
@@ -79,6 +81,33 @@ export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; 
         </div>
       )}
 
+      {o.phase === 'reviewing' && (
+        <div className="muted small row" style={{ gap: 6 }}>
+          <Loader2 className="ico spin" /> 리뷰 모델이 통합본을 교차 검증하는 중입니다 ({o.review?.round ?? 1}회차).
+          {o.review?.taskId && (
+            <button className="link-btn small" onClick={() => openTask(o.review!.taskId!)}>
+              검증 작업 열기
+            </button>
+          )}
+        </div>
+      )}
+      {o.gate?.kind === 'review' && o.review?.text && (
+        <div className="review-box">
+          <div className="eyebrow">최종 교차 검증 {o.review.round}회차 · FAIL</div>
+          <pre className="small">{o.review.text.slice(0, 3000)}</pre>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <button className="btn small primary" disabled={busy} onClick={() => act(() => orch.resolveReview(task.id, 'fix'))}>
+              <Wrench className="ico" /> 지적 사항을 수정 작업으로 추가
+            </button>
+            <button className="btn small" disabled={busy} onClick={() => act(() => orch.resolveReview(task.id, 'rerun'))}>
+              <RotateCcw className="ico" /> 다시 검증
+            </button>
+            <button className="btn small ghost" disabled={busy} onClick={() => act(() => orch.resolveReview(task.id, 'accept'))}>
+              <Check className="ico" /> 그대로 완료
+            </button>
+          </div>
+        </div>
+      )}
       {o.phase === 'planning' && (
         <div className="muted small row" style={{ gap: 6 }}>
           <Loader2 className="ico spin" /> 계획 모델이 하위 작업을 나누는 중입니다. 아래 타임라인에서 진행을 볼 수 있습니다.
@@ -93,6 +122,12 @@ export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; 
               <div className="row" style={{ gap: 6 }}>
                 <input className="mono key" value={d.key} onChange={(e) => patch(i, { key: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') })} title="key (영문 소문자)" />
                 <input className="title" value={d.title} placeholder="제목" onChange={(e) => patch(i, { title: e.target.value })} />
+                <select value={d.flow ?? ''} title="이 하위 작업의 흐름" onChange={(e) => patch(i, { flow: (e.target.value || undefined) as Draft['flow'] })}>
+                  <option value="">기본 ({FLOW_LABEL[defFlow]})</option>
+                  <option value="relay">Relay</option>
+                  <option value="crosscheck" disabled={!o.reviewerChain?.length}>Cross-check</option>
+                  <option value="tester" disabled={!o.verifyCommand}>Tester</option>
+                </select>
                 <button className="icon-btn" title="빼기" onClick={() => setDraft((x) => x.filter((_, j) => j !== i))}>
                   <X className="ico" />
                 </button>
@@ -145,6 +180,7 @@ export function OrchPanel({ task, openTask, showChanges }: { task: TaskWithRun; 
                     <span className="mono muted small">{s.key}</span>
                     <strong className="t">{s.title}</strong>
                     <span className={`pill ${st.cls}`}>{st.label}</span>
+                    <span className="muted small mono">{FLOW_LABEL[s.flow ?? defFlow]}</span>
                     {s.dependsOn.length > 0 && <span className="muted small">← {s.dependsOn.join(', ')}</span>}
                   </div>
                   {s.note && s.status !== 'asking' && <div className="small muted note">{s.note}</div>}

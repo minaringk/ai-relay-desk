@@ -2,8 +2,9 @@ import { AlertTriangle, Clock, Download, Folder, MessageCircleQuestion, Play, X 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
-import { api, tasks, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
+import { api, errMsg, tasks, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
 import { Markdown } from '../components/Markdown'
+import { ChainEditor } from '../components/ChainEditor'
 import { Resizer, useStoredSize } from '../components/Resizer'
 import { ChangesPanel } from '../components/ChangesPanel'
 import { OrchPanel } from '../components/OrchPanel'
@@ -23,6 +24,10 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
   const [handoffRole, setHandoffRole] = useState<RoleName>('worker')
   const [queue, setQueue] = useState<string[]>([])
   const [panel, setPanel] = useState<'ledger' | 'changes' | 'files'>('ledger')
+  const [flowEdit, setFlowEdit] = useState<'crosscheck' | 'tester' | null>(null)
+  const [flowErr, setFlowErr] = useState('')
+  const [flowReviewer, setFlowReviewer] = useState<string[]>([])
+  const [flowVerify, setFlowVerify] = useState('npm test')
   const [fileTabs, setFileTabs] = useState<string[]>([])
   const [activeFile, setActiveFile] = useState<string>()
   const openFiles = (fs: string[], first?: string) => {
@@ -113,7 +118,30 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
         <h1 style={{ maxWidth: 380, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={task.title}>
           {task.title}
         </h1>
-        <span className="tag">{task.orch ? 'Orchestrate' : FLOW_LABEL[task.config.flow]}</span>
+        {task.orch || running || task.config.flow === 'panel' ? (
+          <span className="tag">{task.orch ? 'Orchestrate' : FLOW_LABEL[task.config.flow]}</span>
+        ) : (
+          <select
+            className="tag flow-select"
+            value={task.config.flow}
+            title="흐름 바꾸기: 다음 메시지부터 이 흐름으로 (대화·Ledger는 이어짐)"
+            onChange={async (e) => {
+              const f = e.target.value as 'relay' | 'crosscheck' | 'tester'
+              setFlowErr('')
+              if (f === 'relay' || (f === 'crosscheck' && task.config.roles.reviewer?.chain.length) || (f === 'tester' && task.config.verifyCommand)) {
+                try {
+                  await tasks.setFlow(taskId, f)
+                } catch (er) {
+                  setFlowErr(errMsg(er))
+                }
+              } else setFlowEdit(f)
+            }}
+          >
+            <option value="relay">Relay</option>
+            <option value="crosscheck">Cross-check</option>
+            <option value="tester">Tester loop</option>
+          </select>
+        )}
         <span className={`status-pill ${task.status}`}>{STATUS_LABEL[task.status]}</span>
         <span className="muted small" title={usage.rows.map((u) => `${u.model}: in ${u.input} / out ${u.output}`).join('\n')}>
           {fmtTokens(usage.rows.reduce((s, u) => s + u.input + u.output, 0))} 토큰 · ${usage.cost.toFixed(4)}
@@ -161,6 +189,40 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
         >
           삭제
         </button>
+        {flowEdit && (
+          <div className="flow-switch">
+            <strong className="small">{flowEdit === 'crosscheck' ? 'Cross-check로 바꾸기 — 리뷰 모델' : 'Tester loop로 바꾸기 — 검증 명령'}</strong>
+            {flowEdit === 'crosscheck' ? (
+              <div style={{ flex: 1, minWidth: 260 }}>
+                <ChainEditor providers={providers} chain={flowReviewer} onChange={setFlowReviewer} primaryLabel="리뷰" />
+              </div>
+            ) : (
+              <input className="mono" value={flowVerify} onChange={(e) => setFlowVerify(e.target.value)} style={{ flex: 1, minWidth: 200 }} />
+            )}
+            <button className="btn small" onClick={() => setFlowEdit(null)}>
+              취소
+            </button>
+            <button
+              className="btn small primary"
+              disabled={flowEdit === 'crosscheck' ? !flowReviewer.filter(Boolean).length : !flowVerify.trim()}
+              onClick={async () => {
+                try {
+                  await tasks.setFlow(taskId, flowEdit, flowEdit === 'crosscheck' ? { reviewerChain: flowReviewer.filter(Boolean) } : { verifyCommand: flowVerify })
+                  setFlowEdit(null)
+                  setFlowErr('')
+                } catch (er) {
+                  setFlowErr(errMsg(er))
+                }
+              }}
+            >
+              바꾸기
+            </button>
+            <span className="muted small" style={{ flexBasis: '100%' }}>
+              {flowEdit === 'crosscheck' ? '다음 메시지부터 Worker가 작성하면 리뷰 모델이 PASS를 낼 때까지 검토·수정합니다.' : '다음 메시지부터 Worker가 고친 뒤 작업 폴더에서 이 명령을 돌려 통과할 때까지 반복합니다.'}
+            </span>
+          </div>
+        )}
+        {flowErr && <div className="errors small" style={{ flexBasis: '100%' }}>{flowErr}</div>}
         <div style={{ flexBasis: '100%' }} />
         {roles.map((r) => (
           <div className="chain-strip" key={r}>

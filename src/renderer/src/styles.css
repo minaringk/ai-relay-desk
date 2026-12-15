@@ -453,8 +453,9 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .term-tab .x:hover { background: var(--bg-hover); color: var(--danger); }
 .term-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--code-bg); }
 .term-meta { padding: 4px 12px; border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
-.term-host { flex: 1; min-height: 0; padding: 6px 0 0 10px; }
-.term-host .xterm { height: 100%; }
+.term-host { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+/* 터미널 내용이 칸 크기를 밀지 않도록 절대 위치 (크기가 오가며 셸이 계속 다시 그리는 문제 방지) */
+.term-host .xterm { position: absolute; inset: 6px 0 0 10px; }
 .term-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; padding: 20px; color: var(--muted); }
 .nav-count { margin-left: auto; font-size: 10px; color: var(--muted); }
 
@@ -580,3 +581,22 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 5
 .board-msg .from { font-family: var(--mono); font-size: 10.5px; padding: 0 5px; border: 1px solid var(--border); border-radius: 3px; margin-right: 4px; color: var(--muted); }
 .board-msg .from.human { color: var(--accent-text, var(--accent)); border-color: var(--accent); }
 .memo-box { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px; background: var(--bg-elev); }
+.cli-example { background: var(--code-bg); padding: 8px 10px; border-radius: 6px; overflow-x: auto; white-space: pre; }
+.hook-row { display: grid; grid-template-columns: 18px 120px 170px minmax(0, 1fr) auto auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.hook-log { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 3px 0; border-top: 1px solid var(--border); }
+.hook-log pre { width: 100%; margin: 2px 0 0; padding: 4px 6px; background: var(--code-bg); border-radius: 4px; white-space: pre-wrap; max-height: 120px; overflow: auto; }
+
+/* 여러 파일 탭 */
+.files-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.file-tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--border); overflow-x: auto; flex: none; }
+.ftab { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 4px 8px; border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0; font-size: 11.5px; color: var(--muted); cursor: pointer; background: none; font-family: inherit; flex: none; max-width: 180px; }
+.ftab .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.ftab.on { color: var(--text); background: var(--bg-hover); border-color: var(--border); }
+.ftab.search { padding: 3px 8px 4px; }
+.ftab .ico { width: 12px; height: 12px; }
+.ftab .x { background: none; border: 0; color: inherit; padding: 1px; border-radius: 3px; cursor: pointer; display: grid; place-items: center; }
+.ftab .x:hover { color: var(--danger); background: var(--bg-hover); }
+.ftab .chg { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); flex: none; }
+.ftab.close-all { margin-left: auto; font-size: 11px; }
+.file-tabs::-webkit-scrollbar, .term-tabs::-webkit-scrollbar { height: 3px; }
+.file-tabs::-webkit-scrollbar-thumb, .term-tabs::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 2px; }

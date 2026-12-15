@@ -33,6 +33,8 @@ export class EngineHost {
   readonly store: SqliteStore
   readonly engine: Engine
   private approvals = new Map<string, (a: PermissionAnswer) => void>()
+  /** 엔진 이벤트 구독 (훅·CLI 대기용) */
+  readonly listeners: ((e: EngineEvent) => void)[] = []
   /** 작업이 생기거나 바뀔 때 (탐색기 "앱" 소스 갱신용) */
   onTaskChange?: () => void
 
@@ -46,6 +48,7 @@ export class EngineHost {
       getSettings: () => s.settings.get(),
       getPrices: () => s.prices.get(),
       emit: (e: EngineEvent) => {
+        for (const fn of this.listeners) fn(e)
         this.broadcast('engine:event', e)
         if (e.type === 'task') this.onTaskChange?.()
       },

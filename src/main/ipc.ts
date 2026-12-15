@@ -1,5 +1,5 @@
-import { BrowserWindow, dialog, ipcMain } from 'electron'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { commitAll, createTaskWorktree, fileDiff, listChanges, listRefs, mergeIntoTarget, pushBranch, removeTaskWorktree, repoInfo, sourceStatus } from '../core/node/worktree'
 import { detectBinary } from '../core/node/detect'
 import { filterFiles, listFiles, readText, writeText } from '../core/node/files'
@@ -14,7 +14,7 @@ import { validateTaskConfig } from '../core/engine'
 import { redactSecrets } from '../core/explorer/redact'
 import { agyQuotaFamily } from '../core/quota'
 import { estimateCost } from '../core/pricing'
-import type { ChatMessage, RoleName, Settings, TaskConfig } from '../core/types'
+import type { ChatMessage, RoleName, Settings, Task, TaskConfig } from '../core/types'
 import type { EngineHost } from './engineHost'
 import type { ExplorerHost, TakeoverInput } from './explorerHost'
 import type { ExplorerQuery, ExplorerSource } from '../core/explorer/types'
@@ -23,6 +23,9 @@ import type { Services } from './services'
 import type { PtyHost } from './ptyHost'
 import type { Projects } from './projects'
 import type { Automations } from './automations'
+import type { CliServer } from './cliServer'
+import type { HookRunner } from './hooks'
+import type { Hook } from '../core/hooks'
 import { createTaskFrom, type NewTaskInput } from './taskFactory'
 import { accountEnv, type CliType } from '../core/node/cli'
 import { shellQuote } from '../core/explorer/open'
@@ -399,14 +402,23 @@ export function registerTermIpc(t: PtyHost, s: Services, host: EngineHost): void
 }
 
 // ---------- 오케스트레이션 ----------
-export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
+export interface OrchCreateInput {
+  title?: string
+  goal: string
+  workdir: string
+  plannerChain: string[]
+  workerChain: string[]
+  maxParallel?: number
+  verifyCommand?: string
+}
+export function registerOrchIpc(s: Services, host: EngineHost): { orchestrator: Orchestrator; create: (input: OrchCreateInput) => Promise<Task> } {
   const { engine, store } = host
   const root = join(s.dataDir, 'worktrees')
   const o = new Orchestrator(nodeOrchDeps(engine, store, root))
   // 앱을 다시 켰을 때 중단된 오케스트레이션 정리
   o.recover(store.listTasks().filter((t) => t.orch).map((t) => t.id))
 
-  ipcMain.handle('orch:create', async (_e, input: { title?: string; goal: string; workdir: string; plannerChain: string[]; workerChain: string[]; maxParallel?: number; verifyCommand?: string }) => {
+  const create = async (input: OrchCreateInput): Promise<Task> => {
     const goal = String(input?.goal ?? '').trim()
     if (!goal) throw new Error('목표를 입력하세요.')
     const planner = (input.plannerChain ?? []).filter(Boolean)
@@ -427,7 +439,8 @@ export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
     })
     void o.plan(t.id).catch((err) => console.error('[orch]', err))
     return t
-  })
+  }
+  ipcMain.handle('orch:create', (_e, input: OrchCreateInput) => create(input))
   ipcMain.handle('orch:replan', (_e, id: string) => {
     void o.plan(String(id)).catch((err) => console.error('[orch]', err))
   })
@@ -445,7 +458,7 @@ export function registerOrchIpc(s: Services, host: EngineHost): Orchestrator {
     engine.patchTask(t.id, { orch: { ...t.orch, phase: 'running' } })
     return o.schedule(t.id)
   })
-  return o
+  return { orchestrator: o, create }
 }
 
 // ---------- 프로젝트 · 워크트리 정리 ----------
@@ -489,4 +502,35 @@ export function registerPortsIpc(t: PtyHost, host: EngineHost): void {
       .filter((x): x is { id: string; dir: string } => !!x.dir)
     return attributePorts(listens, { parent: parsePs(ps), cwd: parseLsofCwd(cwdOut), terms: t.pids(), tasks })
   })
+}
+
+// ---------- relay CLI 설치 ----------
+/** CLI 스크립트 위치: 패키지 앱은 Resources/relay-cli.cjs, 개발 중에는 저장소의 resources/ */
+export function cliScriptPath(): string {
+  const packaged = join(process.resourcesPath ?? '', 'relay-cli.cjs')
+  return existsSync(packaged) ? packaged : join(app.getAppPath(), 'resources', 'relay-cli.cjs')
+}
+const CLI_LINK = join(homedir(), '.local', 'bin', 'relay')
+export function registerCliIpc(cli: CliServer): void {
+  ipcMain.handle('cli:status', () => {
+    const installed = existsSync(CLI_LINK)
+    const onPath = (process.env.PATH ?? '').split(':').includes(join(homedir(), '.local', 'bin'))
+    return { installed, path: CLI_LINK, onPath, config: cli.configPath, ours: installed && readFileSync(CLI_LINK, 'utf8').includes('AI Relay Desk CLI') }
+  })
+  ipcMain.handle('cli:install', () => {
+    if (existsSync(CLI_LINK) && !readFileSync(CLI_LINK, 'utf8').includes('AI Relay Desk CLI')) throw new Error(`${CLI_LINK}에 다른 프로그램이 있어 덮어쓰지 않았습니다.`)
+    mkdirSync(join(homedir(), '.local', 'bin'), { recursive: true })
+    const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`
+    // 앱에 들어 있는 Electron을 Node로 실행 (따로 Node 설치 불필요)
+    writeFileSync(CLI_LINK, `#!/bin/sh\n# AI Relay Desk CLI (앱이 만든 파일)\nELECTRON_RUN_AS_NODE=1 exec ${q(process.execPath)} ${q(cliScriptPath())} "$@"\n`, { mode: 0o755 })
+    return CLI_LINK
+  })
+}
+
+// ---------- 훅 ----------
+export function registerHookIpc(h: HookRunner, host: EngineHost): void {
+  ipcMain.handle('hooks:get', () => ({ hooks: h.hooks(), log: h.log }))
+  ipcMain.handle('hooks:save', (_e, list: Hook[]) => h.save(Array.isArray(list) ? list : []))
+  /** 테스트 실행: 가장 최근 작업(없으면 빈 값)을 넣어 한 번 실행 */
+  ipcMain.handle('hooks:test', (_e, hook: Hook) => h.run({ ...hook, id: hook.id || 'test' }, hook.event, host.store.listTasks()[0]))
 }

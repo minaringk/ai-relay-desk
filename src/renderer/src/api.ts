@@ -39,7 +39,7 @@ const bridge = (window as unknown as { api: Bridge }).api
 const call = <T,>(channel: string, ...args: unknown[]) => bridge.invoke(channel, ...args) as Promise<T>
 
 export const api = {
-  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event' | 'term:event' | 'automations:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
+  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event' | 'term:event' | 'automations:event' | 'hooks:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
   settings: {
     get: () => call<Settings>('settings:get'),
     set: (s: Settings) => call<Settings>('settings:set', s)
@@ -290,3 +290,18 @@ export const automations = {
 import type { ListenPort } from '@core/ports'
 export type { ListenPort }
 export const ports = { list: () => call<ListenPort[]>('ports:list') }
+
+// ---------- relay CLI ----------
+export const cliTool = {
+  status: () => call<{ installed: boolean; path: string; onPath: boolean; config: string; ours: boolean }>('cli:status'),
+  install: () => call<string>('cli:install')
+}
+
+// ---------- 훅 ----------
+import type { Hook, HookRun } from '@core/hooks'
+export type { Hook, HookRun }
+export const hooksApi = {
+  get: () => call<{ hooks: Hook[]; log: HookRun[] }>('hooks:get'),
+  save: (list: Hook[]) => call<Hook[]>('hooks:save', list),
+  test: (hook: Hook) => call<HookRun>('hooks:test', hook)
+}

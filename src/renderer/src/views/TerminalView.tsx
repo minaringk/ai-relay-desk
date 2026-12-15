@@ -297,14 +297,20 @@ function XTerm({ info, ports }: { info: TermInfo; ports: ListenPort[] }) {
     })
     const sub = x.onData((d) => void term.write(info.id, d))
     // 크기 변경은 다음 프레임에 한 번만 (ResizeObserver 반복 경고 방지)
+    // 크기 변경은 잠깐 모아서 한 번에 (연속 변경·왕복으로 셸이 계속 다시 그리지 않게)
     let raf = 0
+    let deb: ReturnType<typeof setTimeout> | undefined
     const ro = new ResizeObserver(() => {
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(doFit)
+      clearTimeout(deb)
+      deb = setTimeout(() => {
+        cancelAnimationFrame(raf)
+        raf = requestAnimationFrame(doFit)
+      }, 120)
     })
     ro.observe(ref.current!)
     return () => {
       disposed = true
+      clearTimeout(deb)
       cancelAnimationFrame(raf)
       off()
       sub.dispose()

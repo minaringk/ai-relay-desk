@@ -272,6 +272,14 @@ src/
    - 작업 메모(Task Ledger 탭 위): 사람이 남긴 메모가 바뀌면 다음 실행 때 한 번 작업자에게 전달합니다(타임라인에 기록).
    - 오케스트레이션 공유 메모판: 작업자가 답에 `NOTE: …` 줄을 남기면(바꾼 함수 이름·인터페이스 등) 메모판에 모이고, 동시에 실행 중인 다른 작업자에게 전달됩니다(지금 차례가 끝나면 이어서 받음). 나중에 시작하는 작업은 프롬프트로 메모판을 받습니다. 사람도 "모든 작업자에게 알리기"로 올릴 수 있습니다.
 
+47. **relay CLI**: 앱이 켜져 있으면 터미널·스크립트·다른 에이전트가 `relay`로 앱을 조작합니다(설정 → relay CLI → 설치: `~/.local/bin/relay`, 앱에 들어 있는 실행기를 써서 Node 설치 불필요).
+   - `relay new "<목표>" --dir … --worktree --wait`, `relay send <id> "…" --wait`, `relay wait/stop/changes/task/tasks`, `relay orch "<목표>" --dir …`
+   - 터미널: `relay term new --dir … --cmd "…"`, `term read <id> --lines N`, `term send <id> "…"`, `term wait <id> --idle 2000`(출력이 조용해질 때까지), `term close`
+   - `relay projects`, `relay auto list|run`, `relay agent-context`(에이전트용 명령 설명 JSON)
+   - 이 맥 안에서만 열리는 유닉스 소켓(0600)과 앱을 켤 때마다 바뀌는 토큰(`cli.json`, 0600)으로 접속합니다. Relay 터미널과 훅에는 `RELAY_CLI_CONFIG`(접속 정보 위치)와 `RELAY_TERM_ID`가 들어갑니다.
+48. **훅**(설정 → 훅): 작업 시작·완료·오류·중지·질문·인계, 오케스트레이션 결정 필요·완료 때 셸 명령을 실행합니다. 작업 폴더에서 `zsh -lc`(2분 제한), `RELAY_EVENT·RELAY_TASK_*·RELAY_WORKDIR·RELAY_BRANCH·RELAY_QUESTION·RELAY_HANDOFF_FROM/TO/REASON` 환경 변수, 훅 안에서 `relay` 사용 가능. 같은 훅·작업·이벤트는 5초에 한 번, 동시에 4개까지. 테스트 실행과 최근 실행 기록(종료 코드·출력)이 있습니다.
+49. **여러 파일 탭**: 파일 탭에서 파일마다 탭으로 열고(찾기 탭 + 파일 탭), 바뀐 파일은 "파일 | 변경(diff)"을 바꿔 봅니다. 탭을 옮겨도 편집 중인 내용은 남고(● 표시), 닫을 때 저장 안 한 편집이 있으면 확인합니다. "변경 사항"의 "모두 열기"로 바뀐 파일(최대 30개)을 한 번에 엽니다.
+
 ## 남은 일
 
 - 탐색기: 소스 경로 직접 지정, Orca 본문 100개 넘는 항목 페이지 넘기기, 아주 긴 목록의 가상 스크롤, Claude/Codex 서브에이전트 대화 펼쳐 보기

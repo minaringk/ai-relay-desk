@@ -26,6 +26,8 @@ interface Term {
   info: TermInfo
   p: pty.IPty
   buf: string
+  /** 마지막 출력 시각 (조용해질 때까지 기다리기용) */
+  lastData: number
 }
 
 const isDir = (p?: string) => {
@@ -39,6 +41,36 @@ const isDir = (p?: string) => {
 export class PtyHost {
   private terms = new Map<string, Term>()
   private seq = 0
+  /** 모든 터미널에 넣을 환경 변수 (relay CLI 설정 위치 등) */
+  extraEnv: Record<string, string> = {}
+
+  /** 읽기용: 색·커서 제어 문자를 뺀 최근 출력 N줄 */
+  read(id: string, lines = 50): string {
+    const t = this.terms.get(id)
+    if (!t) throw new Error('터미널이 없습니다.')
+    const plain = t.buf
+      // eslint-disable-next-line no-control-regex
+      .replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, '')
+      // eslint-disable-next-line no-control-regex
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+      // eslint-disable-next-line no-control-regex
+      .replace(/\x1b[@-Z\\-_]/g, '')
+      .replace(/\r(?!\n)/g, '\n')
+    return plain.split('\n').slice(-Math.max(1, Math.min(2000, lines))).join('\n')
+  }
+
+  /** 출력이 idleMs 동안 없을 때까지(또는 종료·시간 초과) 기다린다 */
+  async waitIdle(id: string, idleMs = 2000, timeoutMs = 120_000): Promise<{ idle: boolean; alive: boolean }> {
+    const t = this.terms.get(id)
+    if (!t) throw new Error('터미널이 없습니다.')
+    const end = Date.now() + timeoutMs
+    while (Date.now() < end) {
+      if (!t.info.alive) return { idle: true, alive: false }
+      if (Date.now() - t.lastData >= idleMs) return { idle: true, alive: true }
+      await new Promise((r) => setTimeout(r, Math.min(250, idleMs)))
+    }
+    return { idle: false, alive: t.info.alive }
+  }
 
   private broadcast(channel: string, payload: unknown): void {
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload)
@@ -56,12 +88,13 @@ export class PtyHost {
       cols: Math.max(20, Math.min(500, opts.cols ?? 100)),
       rows: Math.max(5, Math.min(200, opts.rows ?? 30)),
       cwd,
-      env: { ...(process.env as Record<string, string>), ...(opts.env ?? {}), TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'RelayDesk' }
+      env: { ...(process.env as Record<string, string>), ...(opts.env ?? {}), ...this.extraEnv, RELAY_TERM_ID: id, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'RelayDesk' }
     })
     const info: TermInfo = { id, title: opts.title?.trim() || (command ? command.split(/\s+/).slice(0, 2).join(' ') : basename(cwd) || '~'), cwd, command, alive: true, createdAt: Date.now() }
-    const t: Term = { info, p, buf: '' }
+    const t: Term = { info, p, buf: '', lastData: Date.now() }
     this.terms.set(id, t)
     p.onData((d) => {
+      t.lastData = Date.now()
       t.buf = (t.buf + d).slice(-SCROLLBACK)
       this.broadcast('term:event', { type: 'data', id, data: d })
     })

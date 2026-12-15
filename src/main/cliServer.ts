@@ -14,7 +14,7 @@ import type { EngineHost } from './engineHost'
 import type { Projects } from './projects'
 import type { PtyHost } from './ptyHost'
 import type { Services } from './services'
-import { createTaskFrom } from './taskFactory'
+import { createTaskFrom, setTaskFlow } from './taskFactory'
 
 type Params = Record<string, unknown>
 type Method = (p: Params) => Promise<unknown> | unknown
@@ -38,7 +38,8 @@ export const AGENT_CONTEXT = {
     'relay wait <id> [--timeout 초]': '작업이 끝날 때까지 기다린 뒤 상태와 마지막 답 출력. 질문이 있으면 question으로 나옴',
     'relay stop <id>': '작업 중지',
     'relay changes <id>': '바뀐 파일 목록',
-    'relay orch "<목표>" --dir 저장소 [--planner ref] [--model ref,...] [--parallel N] [--verify 명령]': '오케스트레이션 시작 (계획은 앱에서 사람이 승인)',
+    'relay orch "<목표>" --dir 저장소 [--planner ref] [--model ref,...] [--parallel N] [--verify 명령] [--flow relay|crosscheck|tester] [--reviewer ref,...] [--final-review]': '오케스트레이션 시작 (계획은 앱에서 사람이 승인). --flow는 하위 작업 흐름, --final-review는 끝난 뒤 통합본 교차 검증',
+    'relay flow <id> relay|crosscheck|tester [--reviewer ref,...] [--verify 명령]': '작업의 흐름 바꾸기 (다음 메시지부터, 대화·Ledger는 이어짐). 예: Relay로 만든 뒤 crosscheck로 바꿔 리뷰 받기',
     'relay term list | new [--dir 폴더] [--title 이름] [--cmd 명령] | read <id> [--lines N] | send <id> "<입력>" [--no-enter] | wait <id> [--idle ms] [--timeout 초] | close <id>': 'Relay 터미널 제어. wait는 출력이 idle ms 동안 없을 때까지',
     'relay projects': '프로젝트(저장소) 목록',
     'relay auto list | run <id>': '예약 실행 목록 / 지금 실행',
@@ -169,6 +170,10 @@ export class CliServer {
         void engine.submit(t.id, str(p.text, '메시지')).catch(() => undefined)
         return { queued: engine.isRunning(t.id) }
       },
+      'tasks.flow': (p) => {
+        const flow = str(p.flow, '흐름') as 'relay' | 'crosscheck' | 'tester'
+        return summary(setTaskFlow(this.host, task(p.id).id, flow, { reviewerChain: refs(p.reviewer), verifyCommand: typeof p.verify === 'string' ? p.verify : undefined }))
+      },
       'tasks.stop': (p) => {
         engine.stop(task(p.id).id)
         return { ok: true }
@@ -193,7 +198,7 @@ export class CliServer {
         const dir = str(p.dir, '--dir 저장소')
         if (!(await repoInfo(dir))) throw new Error('git 저장소가 아닙니다.')
         // 앱의 orch:create와 같은 경로 (ipc를 거치지 않고 직접)
-        const r = await this.orchCreate({ goal: str(p.goal, '목표'), workdir: dir, plannerChain: refs(p.planner).length ? refs(p.planner) : defaultChain().slice(0, 1), workerChain: refs(p.models).length ? refs(p.models) : defaultChain(), maxParallel: Number(p.parallel ?? 3), verifyCommand: typeof p.verify === 'string' ? p.verify : undefined })
+        const r = await this.orchCreate({ goal: str(p.goal, '목표'), workdir: dir, plannerChain: refs(p.planner).length ? refs(p.planner) : defaultChain().slice(0, 1), workerChain: refs(p.models).length ? refs(p.models) : defaultChain(), maxParallel: Number(p.parallel ?? 3), verifyCommand: typeof p.verify === 'string' ? p.verify : undefined, subtaskFlow: p.flow as 'relay' | 'crosscheck' | 'tester' | undefined, reviewerChain: refs(p.reviewer), finalReview: p.finalReview === true })
         return summary(r)
       },
       'term.list': () => pty.list(),
@@ -218,5 +223,5 @@ export class CliServer {
   }
 
   /** 오케스트레이션 만들기 (ipc의 orch:create와 같은 규칙) */
-  orchCreate!: (input: { goal: string; workdir: string; plannerChain: string[]; workerChain: string[]; maxParallel?: number; verifyCommand?: string }) => Promise<import('../core/types').Task>
+  orchCreate!: (input: import('./ipc').OrchCreateInput) => Promise<import('../core/types').Task>
 }

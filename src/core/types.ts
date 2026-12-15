@@ -234,27 +234,38 @@ export interface OrchSubtask {
   /** 먼저 합쳐져야 하는 하위 작업 key */
   dependsOn: string[]
   status: SubtaskStatus
+  /** 이 하위 작업의 흐름 (없으면 오케스트레이션 기본값) */
+  flow?: SubtaskFlow
   /** 실행 중·끝난 하위 Task id */
   taskId?: string
   note?: string
   /** 메모판에 옮긴 답(타임라인 항목 id) */
   harvested?: string[]
 }
-export type OrchPhase = 'planning' | 'review' | 'running' | 'gate' | 'done' | 'stopped'
+export type SubtaskFlow = 'relay' | 'crosscheck' | 'tester'
+export type OrchPhase = 'planning' | 'review' | 'running' | 'gate' | 'reviewing' | 'done' | 'stopped'
 export interface OrchState {
   phase: OrchPhase
   /** 하위 작업을 맡을 모델 체인 (폴백 포함) */
   workerChain: string[]
   maxParallel: number
-  /** 하위 작업마다 돌릴 검증 명령 (있으면 Tester loop로 실행) */
+  /** 하위 작업마다 돌릴 검증 명령 (tester 흐름에서 사용) */
   verifyCommand?: string
+  /** 하위 작업 기본 흐름 (없으면 검증 명령이 있으면 tester, 아니면 relay) */
+  subtaskFlow?: SubtaskFlow
+  /** 리뷰 모델 체인: cross-check 하위 작업과 최종 교차 검증에 사용 */
+  reviewerChain?: string[]
+  /** 모두 합쳐진 뒤 통합본을 리뷰 모델이 교차 검증 */
+  finalReview?: boolean
+  /** 최종 교차 검증 기록 */
+  review?: { round: number; taskId?: string; verdict?: 'PASS' | 'FAIL'; text?: string; accepted?: boolean }
   subtasks: OrchSubtask[]
   /** 계획을 읽지 못했을 때 이유 */
   planError?: string
   /** 공유 메모판: 작업자(NOTE: 줄)·사람이 남긴 알림. 실행 중인 다른 작업자에게 전달되고 나중에 시작하는 작업의 프롬프트에 들어감 */
   board?: { from: string; text: string; at: number }[]
   /** 사람이 결정해야 하는 것 (계획 승인, 충돌, 실패, 최종 확인) */
-  gate?: { kind: 'plan' | 'conflict' | 'failed' | 'question' | 'final'; subKey?: string; message: string }
+  gate?: { kind: 'plan' | 'conflict' | 'failed' | 'question' | 'review' | 'final'; subKey?: string; message: string }
 }
 
 export interface Task {

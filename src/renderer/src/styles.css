@@ -600,3 +600,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 5
 .ftab.close-all { margin-left: auto; font-size: 11px; }
 .file-tabs::-webkit-scrollbar, .term-tabs::-webkit-scrollbar { height: 3px; }
 .file-tabs::-webkit-scrollbar-thumb, .term-tabs::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 2px; }
+.review-box { border: 1px solid var(--warn); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: color-mix(in srgb, var(--warn) 6%, transparent); }
+.review-box pre { margin: 0; white-space: pre-wrap; max-height: 220px; overflow: auto; font-family: inherit; }
+.orch-phase.reviewing { color: var(--accent-text, var(--accent)); border-color: var(--accent); }
+.flow-switch { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; flex-basis: 100%; }
+.flow-select { cursor: pointer; padding: 1px 6px; height: auto; width: auto; }

@@ -34,6 +34,8 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
   const [flow, setFlow] = useState<UiFlow>('relay')
   const [maxParallel, setMaxParallel] = useState(3)
   const [orchVerify, setOrchVerify] = useState('')
+  const [subFlow, setSubFlow] = useState<'relay' | 'crosscheck' | 'tester'>('relay')
+  const [finalReview, setFinalReview] = useState(true)
   const [chains, setChains] = useState<Record<RoleName, string[]>>({ worker: defaultChain, reviewer: [], tester: [], judge: [] })
   const [prompts, setPrompts] = useState<Partial<Record<RoleName, string>>>({})
   const [showPrompts, setShowPrompts] = useState(false)
@@ -84,10 +86,10 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
       case 'panel':
         return ['judge']
       case 'orchestrate':
-        return ['judge', 'worker']
+        return ['judge', 'worker', 'reviewer']
     }
   }, [flow])
-  const roleLabel = (r: RoleName) => (flow === 'orchestrate' ? (r === 'judge' ? '계획 모델 (Planner)' : '하위 작업 모델 (폴백 포함)') : ROLE_LABEL[r])
+  const roleLabel = (r: RoleName) => (flow === 'orchestrate' ? (r === 'judge' ? '계획 모델 (Planner)' : r === 'reviewer' ? '리뷰 모델 (Cross-check 하위 작업·최종 교차 검증, 선택)' : '하위 작업 모델 (폴백 포함)') : ROLE_LABEL[r])
 
   const config: TaskConfig = useMemo(() => {
     const r: TaskConfig['roles'] = {}
@@ -111,18 +113,22 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
       if (!chains.worker.filter(Boolean).length) errors.push('하위 작업 모델을 고르세요.')
       if (!workdir.trim()) errors.push('오케스트레이션에는 git 저장소 작업 폴더가 필요합니다.')
       else if (!repo) errors.push('작업 폴더가 git 저장소가 아닙니다.')
-      setValidation({ errors, warnings: [] })
+      const hasReviewer = chains.reviewer.filter(Boolean).length > 0
+      if (subFlow === 'crosscheck' && !hasReviewer) errors.push('Cross-check 하위 작업에는 리뷰 모델이 필요합니다.')
+      if (subFlow === 'tester' && !orchVerify.trim()) errors.push('Tester 하위 작업에는 검증 명령이 필요합니다.')
+      setValidation({ errors, warnings: finalReview && !hasReviewer ? ['리뷰 모델이 없어서 최종 교차 검증은 하지 않습니다.'] : [] })
       return
     }
     void tasks.validate(config, workdir || undefined).then(setValidation)
-  }, [config, workdir, flow, chains, repo])
+  }, [config, workdir, flow, chains, repo, subFlow, orchVerify, finalReview])
 
   const create = async () => {
     setErr('')
     setBusy(true)
     try {
       if (flow === 'orchestrate') {
-        const t = await orch.create({ title, goal, workdir, plannerChain: chains.judge.filter(Boolean), workerChain: chains.worker.filter(Boolean), maxParallel, verifyCommand: orchVerify })
+        const reviewerChain = chains.reviewer.filter(Boolean)
+        const t = await orch.create({ title, goal, workdir, plannerChain: chains.judge.filter(Boolean), workerChain: chains.worker.filter(Boolean), maxParallel, verifyCommand: orchVerify, subtaskFlow: subFlow, reviewerChain, finalReview: finalReview && reviewerChain.length > 0 })
         onCreated(t.id)
         return
       }
@@ -220,7 +226,19 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
                 동시에 실행할 하위 작업
                 <input type="number" min={1} max={6} value={maxParallel} onChange={(e) => setMaxParallel(Number(e.target.value))} style={{ width: 60 }} />
               </label>
-              <input className="mono" style={{ flex: 1, minWidth: 220 }} placeholder="(선택) 하위 작업마다 돌릴 검증 명령 — 예: npm test" value={orchVerify} onChange={(e) => setOrchVerify(e.target.value)} />
+              <label className="row small">
+                하위 작업 흐름
+                <select value={subFlow} onChange={(e) => setSubFlow(e.target.value as typeof subFlow)}>
+                  <option value="relay">Relay (막히면 다음 모델)</option>
+                  <option value="crosscheck">Cross-check (리뷰 모델이 PASS까지)</option>
+                  <option value="tester">Tester (검증 명령 통과까지)</option>
+                </select>
+              </label>
+              <input className="mono" style={{ flex: 1, minWidth: 220 }} placeholder={subFlow === 'tester' ? '검증 명령 (필수) — 예: npm test' : '(선택) 검증 명령 — Tester 하위 작업에서 사용'} value={orchVerify} onChange={(e) => setOrchVerify(e.target.value)} />
+              <label className="row small" title="모든 하위 작업이 합쳐진 뒤 리뷰 모델이 통합본을 검토. FAIL이면 지적 사항을 수정 작업으로 추가할 수 있습니다">
+                <input type="checkbox" checked={finalReview} onChange={(e) => setFinalReview(e.target.checked)} /> 끝나면 통합본 최종 교차 검증
+              </label>
+              <span className="muted small" style={{ flexBasis: '100%' }}>하위 작업마다 흐름은 계획을 승인할 때 따로 바꿀 수 있습니다.</span>
             </div>
           )}
           {(flow === 'crosscheck' || flow === 'tester') && (

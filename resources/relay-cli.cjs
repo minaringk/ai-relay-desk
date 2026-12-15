@@ -19,6 +19,8 @@ const HELP = `relay — AI Relay Desk CLI (앱이 켜져 있어야 합니다)
   relay stop <id>
   relay changes <id>
   relay orch "<목표>" --dir 저장소 [--planner ref] [--model ref,...] [--parallel 3] [--verify 명령]
+                     [--flow relay|crosscheck|tester] [--reviewer ref,...] [--final-review]
+  relay flow <id> relay|crosscheck|tester [--reviewer ref,...] [--verify 명령]   흐름 바꾸기
   relay term list
   relay term new [--dir 폴더] [--title 이름] [--cmd "명령"]
   relay term read <id> [--lines 50]
@@ -119,13 +121,15 @@ async function main() {
     }
     case 'wait':
       return printWait(await call('tasks.wait', { id: need(rest[0], '작업 id'), timeout: flags.timeout }), json)
+    case 'flow':
+      return out(await call('tasks.flow', { id: need(rest[0], '작업 id'), flow: need(rest[1], '흐름(relay|crosscheck|tester)'), reviewer: flags.reviewer, verify: flags.verify }), (t) => `흐름을 ${rest[1]}로 바꿨습니다: ${t.title}`)
     case 'stop':
       await call('tasks.stop', { id: need(rest[0], '작업 id') })
       return out({ ok: true }, () => '중지했습니다.')
     case 'changes':
       return out(await call('tasks.changes', { id: need(rest[0], '작업 id') }), (r) => (!r.git ? 'git 저장소가 아닙니다.' : r.files.length ? r.files.map((f) => `${f.status === '?' ? 'N' : f.status} ${f.path} +${f.add} -${f.del}`).join('\n') : '바뀐 파일이 없습니다.'))
     case 'orch':
-      return out(await call('orch.create', { goal: need(rest.join(' '), '목표'), dir: need(flags.dir, '--dir') && path.resolve(flags.dir), planner: flags.planner, models: flags.model, parallel: flags.parallel, verify: flags.verify }), (t) => `${t.id}\n오케스트레이션을 시작했습니다. 계획은 앱에서 확인·승인하세요.`)
+      return out(await call('orch.create', { goal: need(rest.join(' '), '목표'), dir: need(flags.dir, '--dir') && path.resolve(flags.dir), planner: flags.planner, models: flags.model, parallel: flags.parallel, verify: flags.verify, flow: flags.flow, reviewer: flags.reviewer, finalReview: !!flags['final-review'] }), (t) => `${t.id}\n오케스트레이션을 시작했습니다. 계획은 앱에서 확인·승인하세요.`)
     case 'term': {
       const [sub, id, ...txt] = rest
       switch (sub) {

@@ -26,7 +26,7 @@ import type { Automations } from './automations'
 import type { CliServer } from './cliServer'
 import type { HookRunner } from './hooks'
 import type { Hook } from '../core/hooks'
-import { createTaskFrom, type NewTaskInput } from './taskFactory'
+import { createTaskFrom, setTaskFlow, type NewTaskInput } from './taskFactory'
 import { accountEnv, type CliType } from '../core/node/cli'
 import { shellQuote } from '../core/explorer/open'
 
@@ -284,6 +284,8 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const t = store.updateTask(id, { ledger })
     broadcast('engine:event', { type: 'task', task: t })
   })
+  /** 흐름 바꾸기: 다음 메시지부터 Relay ↔ Cross-check ↔ Tester (같은 작업·대화·Ledger를 이어서) */
+  ipcMain.handle('tasks:setFlow', (_e, id: string, flow: 'relay' | 'crosscheck' | 'tester', opts: { reviewerChain?: string[]; verifyCommand?: string; maxRounds?: number } = {}) => setTaskFlow(host, String(id), flow, opts ?? {}))
   ipcMain.handle('tasks:setMemo', (_e, id: string, text: string) => {
     const cur = store.getTask(String(id))
     if (!cur) throw new Error('작업이 없습니다.')
@@ -410,6 +412,11 @@ export interface OrchCreateInput {
   workerChain: string[]
   maxParallel?: number
   verifyCommand?: string
+  /** 하위 작업 기본 흐름 */
+  subtaskFlow?: 'relay' | 'crosscheck' | 'tester'
+  /** 리뷰 모델 (cross-check 하위 작업·최종 교차 검증) */
+  reviewerChain?: string[]
+  finalReview?: boolean
 }
 export function registerOrchIpc(s: Services, host: EngineHost): { orchestrator: Orchestrator; create: (input: OrchCreateInput) => Promise<Task> } {
   const { engine, store } = host
@@ -425,6 +432,8 @@ export function registerOrchIpc(s: Services, host: EngineHost): { orchestrator: 
     const workers = (input.workerChain ?? []).filter(Boolean)
     if (!planner.length) throw new Error('계획 모델을 고르세요.')
     if (!workers.length) throw new Error('하위 작업 모델을 고르세요.')
+    if ((input.subtaskFlow === 'crosscheck' || input.finalReview) && !(input.reviewerChain ?? []).filter(Boolean).length) throw new Error('Cross-check·최종 검증에는 리뷰 모델이 필요합니다.')
+    if (input.subtaskFlow === 'tester' && !input.verifyCommand?.trim()) throw new Error('Tester 하위 작업에는 검증 명령이 필요합니다.')
     if (!input.workdir || !(await repoInfo(input.workdir))) throw new Error('오케스트레이션에는 git 저장소 작업 폴더가 필요합니다.')
     const title = String(input.title ?? '').trim() || goal.split('\n')[0].slice(0, 60)
     // 통합 브랜치: 하위 작업들이 여기로 합쳐지고, 마지막에 사람이 원본에 합친다
@@ -435,7 +444,16 @@ export function registerOrchIpc(s: Services, host: EngineHost): { orchestrator: 
       workdir,
       worktree: info,
       config: { flow: 'relay', roles: { worker: { chain: planner } } },
-      orch: { phase: 'planning', workerChain: workers, maxParallel: Math.max(1, Math.min(6, Math.floor(input.maxParallel ?? 3))), verifyCommand: input.verifyCommand?.trim() || undefined, subtasks: [] }
+      orch: {
+        phase: 'planning',
+        workerChain: workers,
+        maxParallel: Math.max(1, Math.min(6, Math.floor(input.maxParallel ?? 3))),
+        verifyCommand: input.verifyCommand?.trim() || undefined,
+        subtaskFlow: ['relay', 'crosscheck', 'tester'].includes(input.subtaskFlow ?? '') ? input.subtaskFlow : undefined,
+        reviewerChain: (input.reviewerChain ?? []).filter(Boolean),
+        finalReview: !!input.finalReview && !!(input.reviewerChain ?? []).filter(Boolean).length,
+        subtasks: []
+      }
     })
     void o.plan(t.id).catch((err) => console.error('[orch]', err))
     return t
@@ -444,12 +462,16 @@ export function registerOrchIpc(s: Services, host: EngineHost): { orchestrator: 
   ipcMain.handle('orch:replan', (_e, id: string) => {
     void o.plan(String(id)).catch((err) => console.error('[orch]', err))
   })
-  ipcMain.handle('orch:approve', (_e, id: string, subtasks: { key: string; title: string; instructions: string; dependsOn: string[] }[]) => o.approve(String(id), Array.isArray(subtasks) ? subtasks : []))
+  ipcMain.handle('orch:approve', (_e, id: string, subtasks: { key: string; title: string; instructions: string; dependsOn: string[]; flow?: 'relay' | 'crosscheck' | 'tester' }[]) => o.approve(String(id), Array.isArray(subtasks) ? subtasks : []))
   ipcMain.handle('orch:resolve', (_e, id: string, key: string, action: 'retry' | 'skip' | 'resolved') => {
     if (!['retry', 'skip', 'resolved'].includes(action)) throw new Error('잘못된 동작')
     return o.resolve(String(id), String(key), action)
   })
   ipcMain.handle('orch:stop', (_e, id: string) => o.stop(String(id)))
+  ipcMain.handle('orch:resolveReview', (_e, id: string, action: 'fix' | 'rerun' | 'accept') => {
+    if (!['fix', 'rerun', 'accept'].includes(action)) throw new Error('잘못된 동작')
+    return o.resolveReview(String(id), action)
+  })
   ipcMain.handle('orch:post', (_e, id: string, text: string) => o.post(String(id), String(text ?? '')))
   ipcMain.handle('orch:answer', (_e, id: string, key: string, text: string) => o.answer(String(id), String(key), String(text ?? '')))
   ipcMain.handle('orch:resume', (_e, id: string) => {

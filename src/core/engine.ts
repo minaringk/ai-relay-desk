@@ -2,6 +2,7 @@
 // Electron·Node 의존 없음 — 모든 외부 동작은 EngineDeps로 주입 (테스트에서 MockProvider로 검증)
 import { isHandoffKind } from './errors'
 import { appendToSection, applyLedgerUpdate, emptyLedger, parseLedger } from './ledger'
+import { stripAnsi } from './markdown'
 import { estimateCost, type PriceTable } from './pricing'
 import {
   buildHandoffPacket,
@@ -473,7 +474,9 @@ export class Engine {
     if (!approved) throw new StopError(`명령 실행이 거부되어 중지했습니다: ${command}`)
     if (rs.abort.signal.aborted) throw new StopError('중지됨')
     const itemId = this.addItem(taskId, 'command', `$ ${command}\n(실행 중…)`, { command, cwd })
-    const res = await this.deps.runCommand(command, cwd, rs.abort.signal)
+    const raw = await this.deps.runCommand(command, cwd, rs.abort.signal)
+    // 색 코드는 화면·모델 프롬프트 모두에 쓸모없고 토큰만 차지한다
+    const res = { ...raw, output: stripAnsi(raw.output) }
     if (rs.abort.signal.aborted) throw new StopError('중지됨')
     this.updateItem(taskId, itemId, `$ ${command}\n(exit ${res.code})\n${res.output.slice(-8000)}`, { command, cwd, code: res.code })
     return res

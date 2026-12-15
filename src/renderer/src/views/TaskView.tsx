@@ -1,9 +1,10 @@
-import { AlertTriangle, Clock, Download, Folder, MessageCircleQuestion, Play, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Clock, Download, Folder, Loader2, MessageCircleQuestion, Play, Terminal, X, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
+import { stripAnsi } from '@core/markdown'
 import { api, errMsg, tasks, type Attachment, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
-import { Markdown } from '../components/Markdown'
+import { InlineMarkdown, Markdown } from '../components/Markdown'
 import { ChainEditor } from '../components/ChainEditor'
 import { Resizer, useStoredSize } from '../components/Resizer'
 import { ChangesPanel } from '../components/ChangesPanel'
@@ -449,7 +450,11 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
       )
     }
     case 'system':
-      return <div className="event">{item.content}</div>
+      return (
+        <div className={`event ${meta.verdict === 'PASS' ? 'pass' : meta.verdict === 'FAIL' ? 'fail' : ''}`}>
+          <InlineMarkdown text={item.content} />
+        </div>
+      )
     case 'import':
       return (
         <details className="import-block">
@@ -459,10 +464,8 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
       )
     case 'error':
       return <div className="event error"><AlertTriangle className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {item.content}</div>
-    case 'command': {
-      const code = meta.code as number | undefined
-      return <div className={`command ${code === undefined ? '' : code === 0 ? 'ok' : 'fail'}`}>{item.content}</div>
-    }
+    case 'command':
+      return <CommandBlock content={item.content} code={meta.code as number | undefined} />
     case 'assistant': {
       const c = modelColor(item.model, providers)
       const usage = meta.usage as { input: number; output: number } | undefined
@@ -480,7 +483,7 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
             {typeof meta.verdict === 'string' && <span className={`verdict ${meta.verdict}`}>{meta.verdict}</span>}
             {!!meta.ledgerUpdated && <span className="tag">Ledger 갱신</span>}
             {usage && (
-              <span className="muted small">
+              <span className="usage" title="입력 · 출력 토큰">
                 in {fmtTokens(usage.input)} · out {fmtTokens(usage.output)}
               </span>
             )}
@@ -498,6 +501,41 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
       )
     }
   }
+}
+
+/** 검증 명령 실행 결과: 한 줄 요약 + 펼치면 전체 출력 (실패하면 처음부터 펼침) */
+function CommandBlock({ content, code }: { content: string; code?: number }) {
+  const [cmdLine, ...rest] = content.split('\n')
+  const running = code === undefined
+  const body = stripAnsi(rest.join('\n').replace(/^\((exit -?\d+|실행 중…)\)\n?/, '')).replace(/^\n+|\s+$/g, '')
+  const summary = running ? '실행 중…' : commandSummary(body)
+  const [open, setOpen] = useState(code !== undefined && code !== 0)
+  const Icon = running ? Loader2 : code === 0 ? CheckCircle2 : XCircle
+  return (
+    <div className={`command ${running ? 'running' : code === 0 ? 'ok' : 'fail'}`}>
+      <button className="command-head" onClick={() => body && setOpen(!open)} disabled={!body}>
+        <Icon className={`ico ${running ? 'spin' : ''}`} />
+        <span className="command-state">{running ? '실행 중' : code === 0 ? '통과' : `실패 · exit ${code}`}</span>
+        <Terminal className="ico faint" />
+        <code className="command-line">{cmdLine.replace(/^\$\s*/, '')}</code>
+        {summary && <span className="command-sum">{summary}</span>}
+        {body && <span className="command-toggle">{open ? '접기' : '출력 보기'}</span>}
+      </button>
+      {open && body && <pre className="command-out">{body}</pre>}
+    </div>
+  )
+}
+
+/** 출력에서 결과를 가장 잘 말해 주는 한 줄 (테스트 수·빌드 결과 등) */
+function commandSummary(out: string): string {
+  const lines = out.split('\n').map((l) => l.trim()).filter(Boolean)
+  const pick =
+    [...lines].reverse().find((l) => /^(Tests?|Test Files)\b.*\d/.test(l) && /tests?\b/i.test(l.split(/\s+/)[0] ?? '')) ??
+    [...lines].reverse().find((l) => /\b(\d+\s+(passed|failed|passing|failing)|BUILD (SUCCESSFUL|FAILED)|errors? found)/i.test(l)) ??
+    lines.find((l) => /^npm (ERR!|error) \S/.test(l)) ??
+    lines[lines.length - 1] ??
+    ''
+  return pick.replace(/\s{2,}/g, ' ').slice(0, 140)
 }
 
 /** 사람이 남기는 작업 메모: 저장하면 다음 실행 때 작업자에게 한 번 전달 */

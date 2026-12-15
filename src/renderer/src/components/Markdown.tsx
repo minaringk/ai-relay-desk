@@ -1,81 +1,112 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, useMemo, type ReactNode } from 'react'
+import { parseInline, parseMarkdown, type MdBlock, type MdInline } from '@core/markdown'
 
-/** 가벼운 Markdown 렌더러 (코드블록, 제목, 목록, 굵게, 인라인 코드). HTML은 해석하지 않음 → XSS 안전 */
+/** Markdown 렌더러 (표·목록·제목·코드·인용·QUESTION/NOTE 강조). HTML은 해석하지 않음 → XSS 안전 */
 export function Markdown({ text }: { text: string }) {
-  const blocks: ReactNode[] = []
-  const lines = text.split('\n')
-  let i = 0
-  let key = 0
-  while (i < lines.length) {
-    const line = lines[i]
-    const fence = /^```(\w*)/.exec(line)
-    if (fence) {
-      const code: string[] = []
-      i++
-      while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++])
-      i++
-      blocks.push(
-        <pre key={key++} className="code">
-          <code>{code.join('\n')}</code>
+  const blocks = useMemo(() => parseMarkdown(text), [text])
+  return <div className="md">{blocks.map((b, i) => <Block key={i} b={b} />)}</div>
+}
+
+/** 한 줄 안의 강조·코드만 (시스템 알림 등) */
+export function InlineMarkdown({ text }: { text: string }) {
+  return <span className="md-inline">{lines(text)}</span>
+}
+
+function Block({ b }: { b: MdBlock }) {
+  switch (b.t) {
+    case 'code':
+      return (
+        <pre className="code">
+          <code>{b.text}</code>
         </pre>
       )
-      continue
-    }
-    const h = /^(#{1,4})\s+(.*)$/.exec(line)
-    if (h) {
-      const level = h[1].length
-      blocks.push(
-        <div key={key++} className={`md-h md-h${level}`}>
-          {inline(h[2])}
+    case 'h':
+      return <div className={`md-h md-h${Math.min(4, b.level)}`}>{inline(b.text)}</div>
+    case 'hr':
+      return <hr />
+    case 'quote':
+      return <blockquote>{lines(b.text)}</blockquote>
+    case 'callout':
+      return (
+        <div className={`md-callout ${b.kind}`}>
+          <span className="md-callout-label">{b.kind === 'question' ? '질문' : '공유'}</span>
+          <div>{lines(b.text)}</div>
         </div>
       )
-      i++
-      continue
-    }
-    if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
-      const items: string[] = []
-      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ''))
-      blocks.push(
-        <ul key={key++}>
-          {items.map((it, j) => (
-            <li key={j}>{inline(it)}</li>
-          ))}
-        </ul>
+    case 'table':
+      return (
+        <div className="md-table-wrap">
+          <table className="md-table">
+            <thead>
+              <tr>
+                {b.head.map((c, j) => (
+                  <th key={j} style={b.align[j] ? { textAlign: b.align[j] as 'left' } : undefined}>
+                    {inline(c)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {b.rows.map((r, k) => (
+                <tr key={k}>
+                  {b.head.map((_, j) => (
+                    <td key={j} style={b.align[j] ? { textAlign: b.align[j] as 'left' } : undefined}>
+                      {inline(r[j] ?? '')}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )
-      continue
+    case 'list': {
+      const Tag = b.ordered ? 'ol' : 'ul'
+      return (
+        <Tag start={b.ordered && b.start !== 1 ? b.start : undefined}>
+          {b.items.map((it, j) => (
+            <li key={j} style={it.depth ? { marginLeft: it.depth * 18, listStyleType: b.ordered ? 'lower-alpha' : 'circle' } : undefined}>
+              {lines(it.text)}
+            </li>
+          ))}
+        </Tag>
+      )
     }
-    if (!line.trim()) {
-      i++
-      continue
-    }
-    const para: string[] = []
-    while (i < lines.length && lines[i].trim() && !/^```|^#{1,4}\s|^\s*([-*]|\d+\.)\s+/.test(lines[i])) para.push(lines[i++])
-    blocks.push(
-      <p key={key++}>
-        {para.map((p, j) => (
-          <Fragment key={j}>
-            {j > 0 && <br />}
-            {inline(p)}
-          </Fragment>
-        ))}
-      </p>
-    )
+    case 'p':
+      return <p>{lines(b.lines.join('\n'))}</p>
   }
-  return <div className="md">{blocks}</div>
+}
+
+function lines(s: string): ReactNode {
+  return s.split('\n').map((l, j) => (
+    <Fragment key={j}>
+      {j > 0 && <br />}
+      {inline(l)}
+    </Fragment>
+  ))
 }
 
 function inline(s: string): ReactNode[] {
-  const out: ReactNode[] = []
-  const re = /(`[^`]+`|\*\*[^*]+\*\*)/g
-  let last = 0
-  let m: RegExpExecArray | null
-  let k = 0
-  while ((m = re.exec(s))) {
-    if (m.index > last) out.push(s.slice(last, m.index))
-    const t = m[0]
-    out.push(t.startsWith('`') ? <code key={k++}>{t.slice(1, -1)}</code> : <strong key={k++}>{t.slice(2, -2)}</strong>)
-    last = m.index + t.length
+  return parseInline(s).map(renderInline)
+}
+
+function renderInline(n: MdInline, k: number): ReactNode {
+  switch (n.t) {
+    case 'text':
+      return <Fragment key={k}>{n.v}</Fragment>
+    case 'code':
+      return <code key={k}>{n.v}</code>
+    case 'b':
+      return <strong key={k}>{n.v.map(renderInline)}</strong>
+    case 'i':
+      return <em key={k}>{n.v.map(renderInline)}</em>
+    case 's':
+      return <s key={k}>{n.v.map(renderInline)}</s>
+    case 'link':
+      return (
+        <a key={k} href={n.href} title={n.href} target="_blank" rel="noreferrer">
+          {n.v}
+        </a>
+      )
   }
-  if (last < s.length) out.push(s.slice(last))
-  return out
 }

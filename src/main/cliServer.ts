@@ -34,7 +34,7 @@ export const AGENT_CONTEXT = {
     'relay tasks [--json]': '작업 목록 (id, 상태, 제목)',
     'relay task <id> [--last N] [--json]': '작업 상세와 최근 타임라인',
     'relay new "<목표>" [--dir 폴더] [--worktree] [--flow relay|crosscheck|tester] [--model ref,...] [--reviewer ref,...] [--verify 명령] [--title 제목] [--no-start]': '새 작업 (기본 모델 체인은 앱 설정). 모델 ref 예: claude-cli:sonnet, codex-cli:default',
-    'relay send <id> "<메시지>"': '작업에 지시 보내기 (실행 중이면 대기열)',
+    'relay send <id> "<메시지>" [--now]': '작업에 지시 보내기. 실행 중이면 대기열(미리 보내기), --now면 지금 차례를 멈추고 바로(즉시 보내기)',
     'relay wait <id> [--timeout 초]': '작업이 끝날 때까지 기다린 뒤 상태와 마지막 답 출력. 질문이 있으면 question으로 나옴',
     'relay stop <id>': '작업 중지',
     'relay changes <id>': '바뀐 파일 목록',
@@ -167,8 +167,10 @@ export class CliServer {
       },
       'tasks.send': async (p) => {
         const t = task(p.id)
-        void engine.submit(t.id, str(p.text, '메시지')).catch(() => undefined)
-        return { queued: engine.isRunning(t.id) }
+        const running = engine.isRunning(t.id)
+        if (p.now === true) void engine.sendNow(t.id, str(p.text, '메시지')).catch(() => undefined)
+        else void engine.submit(t.id, str(p.text, '메시지')).catch(() => undefined)
+        return { queued: running && p.now !== true, interrupted: running && p.now === true }
       },
       'tasks.flow': (p) => {
         const flow = str(p.flow, '흐름') as 'relay' | 'crosscheck' | 'tester'

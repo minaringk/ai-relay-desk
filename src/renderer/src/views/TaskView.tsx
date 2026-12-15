@@ -2,12 +2,13 @@ import { AlertTriangle, Clock, Download, Folder, MessageCircleQuestion, Play, X 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
-import { api, errMsg, tasks, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
+import { api, errMsg, tasks, type Attachment, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
 import { Markdown } from '../components/Markdown'
 import { ChainEditor } from '../components/ChainEditor'
 import { Resizer, useStoredSize } from '../components/Resizer'
 import { ChangesPanel } from '../components/ChangesPanel'
 import { OrchPanel } from '../components/OrchPanel'
+import { AttachButton, AttachmentChip, PendingAttachments, useAttachments } from '../components/Attachments'
 import { FilesPanel } from '../components/FilesPanel'
 import { enterToSend, fmtTokens, modelColor, modelLabel } from '../util'
 
@@ -23,6 +24,7 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
   const [editLedger, setEditLedger] = useState<string | null>(null)
   const [handoffRole, setHandoffRole] = useState<RoleName>('worker')
   const [queue, setQueue] = useState<string[]>([])
+  const att = useAttachments(taskId)
   const [panel, setPanel] = useState<'ledger' | 'changes' | 'files'>('ledger')
   const [flowEdit, setFlowEdit] = useState<'crosscheck' | 'tester' | null>(null)
   const [flowErr, setFlowErr] = useState('')
@@ -99,12 +101,16 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
   const canHandoff = roles.some((r) => (task.config.roles[r]?.chain.length ?? 0) > (task.active[r] ?? 0) + 1)
 
   // 실행 중이어도 보낼 수 있다: 대기열에 들어갔다가 지금 차례가 끝나면 순서대로 이어서 보내진다
-  const send = async () => {
+  // 미리 보내기(실행 중이면 대기열) / 즉시 보내기(지금 차례를 멈추고 바로)
+  const send = async (now = false) => {
     const text = input.trim()
-    if (!text) return
+    if (!text && !att.list.length) return
+    const files = att.list
     setInput('')
+    att.clear()
     stick.current = true
-    await tasks.send(taskId, text)
+    if (now && running) await tasks.sendNow(taskId, text, files)
+    else await tasks.send(taskId, text, files)
   }
 
   return (
@@ -298,6 +304,9 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
                 <div className="queue-item" key={i}>
                   <span className="n mono">{String(i + 1).padStart(2, '0')}</span>
                   <span className="q" title={q}>{q}</span>
+                  <button className="btn small ghost" title="지금 차례를 멈추고 이것을 바로 보냅니다" onClick={() => tasks.queueNow(taskId, i)}>
+                    즉시
+                  </button>
                   <button className="icon-btn" title="대기열에서 빼기" onClick={() => tasks.unqueue(taskId, i)}>
                     <X className="ico" />
                   </button>
@@ -305,18 +314,43 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
               ))}
             </div>
           )}
-          {!task.orch && <div className="composer">
+          {!task.orch && <div className="composer" onDrop={att.onDrop} onDragOver={(e) => e.preventDefault()}>
             <Resizer axis="y" edge="top" invert value={composerH} onChange={setComposerH} onReset={resetComposerH} />
-            <textarea
-              style={{ height: composerH }}
-              placeholder={running ? '실행 중에도 미리 보낼 수 있습니다 — 지금 차례가 끝나면 이어서 보냅니다 (Enter 전송 · Shift+Enter 줄바꿈)' : '다음 지시 (Enter 전송 · Shift+Enter 줄바꿈)'}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => enterToSend(e, () => void send())}
-            />
-            <button className="btn primary" disabled={!input.trim()} onClick={send} title={running ? '대기열에 넣고 지금 차례가 끝나면 보냅니다' : undefined}>
-              {running ? '미리 보내기' : '전송'}
-            </button>
+            <div className="composer-main">
+              <PendingAttachments a={att} />
+              <textarea
+                style={{ height: composerH }}
+                placeholder={running ? '실행 중 — Enter: 미리 보내기(지금 차례가 끝나면) · ⌘Enter: 즉시 보내기(지금 차례를 멈추고) · Shift+Enter 줄바꿈' : '다음 지시 (Enter 전송 · Shift+Enter 줄바꿈 · 파일·사진은 📎·붙여 넣기·끌어다 놓기)'}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onPaste={att.onPaste}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    void send(true)
+                    return
+                  }
+                  enterToSend(e, () => void send())
+                }}
+              />
+            </div>
+            <div className="composer-actions">
+              <AttachButton a={att} />
+              {running ? (
+                <>
+                  <button className="btn" disabled={!input.trim() && !att.list.length} onClick={() => void send()} title="대기열에 넣고 지금 차례가 끝나면 보냅니다 (Enter)">
+                    미리 보내기
+                  </button>
+                  <button className="btn primary" disabled={!input.trim() && !att.list.length} onClick={() => void send(true)} title="지금 차례를 멈추고 바로 보냅니다. 지금까지 받은 답은 남고, 미리 보낸 것은 이어서 보냅니다 (⌘Enter)">
+                    즉시 보내기
+                  </button>
+                </>
+              ) : (
+                <button className="btn primary" disabled={(!input.trim() && !att.list.length) || att.busy} onClick={() => void send()}>
+                  전송
+                </button>
+              )}
+            </div>
           </div>}
         </div>
         <aside className="ledger-panel">
@@ -393,7 +427,15 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
     case 'user':
       return (
         <div className="bubble user">
+          {!!meta.interrupted && <div className="muted small">⚡ 즉시 보냄</div>}
           <Markdown text={item.content} />
+          {Array.isArray(meta.attachments) && meta.attachments.length > 0 && (
+            <div className="attach-list">
+              {(meta.attachments as Attachment[]).map((f) => (
+                <AttachmentChip key={f.path} f={f} />
+              ))}
+            </div>
+          )}
         </div>
       )
     case 'handoff': {

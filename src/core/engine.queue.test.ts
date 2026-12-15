@@ -115,3 +115,51 @@ describe('작업 메모', () => {
     expect(h.store.listItems(t.id).filter((i) => i.kind === 'user').map((i) => i.content)).toEqual(['one', 'two'])
   })
 })
+
+describe('미리 보내기 / 즉시 보내기 · 첨부', () => {
+  it('즉시 보내기: 실행 중이면 지금 차례를 멈추고 새 메시지를 바로 보낸 뒤, 미리 보낸 대기열을 이어서', async () => {
+    const { MockProvider } = await import('./providers/mock')
+    const { makeHarness, relayConfig } = await import('./testkit')
+    const seen: string[] = []
+    const h = makeHarness([
+      new MockProvider({ id: 'm', chunkDelayMs: 15, script: (req) => { const c = req.messages[req.messages.length - 1].content; seen.push(['first', 'urgent', 'queued'].sort((a, b) => c.lastIndexOf(b) - c.lastIndexOf(a))[0]); return { text: '긴 답 '.repeat(40) } } })
+    ])
+    const t = h.engine.createTask({ goal: 'g', config: relayConfig(['m:x']) })
+    const first = h.engine.send(t.id, 'first')
+    await new Promise((r) => setTimeout(r, 60))
+    await h.engine.submit(t.id, 'queued') // 미리 보내기
+    expect(h.engine.getQueue(t.id)).toEqual(['queued'])
+    const now = h.engine.sendNow(t.id, 'urgent') // 즉시 보내기
+    await first
+    await now
+    await new Promise((r) => setTimeout(r, 1500))
+    const items = h.store.listItems(t.id)
+    expect(items.filter((i) => i.kind === 'user').map((i) => i.content)).toEqual(['first', 'urgent', 'queued'])
+    expect(items.some((i) => i.kind === 'system' && i.content.startsWith('즉시 보내기'))).toBe(true)
+    expect(items.find((i) => i.content === 'urgent')!.meta).toMatchObject({ interrupted: true })
+    expect(seen).toEqual(['first', 'urgent', 'queued'])
+    expect(h.store.getTask(t.id)!.status).toBe('done')
+  })
+
+  it('첨부: 경로·작은 텍스트 내용이 프롬프트에 들어가고, 타임라인에는 파일 정보만, 대기열에 📎 표시, CLI 폴더 허용 전달', async () => {
+    const { MockProvider } = await import('./providers/mock')
+    const { makeHarness, relayConfig } = await import('./testkit')
+    const prompts: string[] = []
+    const dirs: (string[] | undefined)[] = []
+    const h = makeHarness([new MockProvider({ id: 'm', script: (req) => (prompts.push(req.messages[req.messages.length - 1].content), dirs.push(req.extraDirs), { text: 'ok' }) })])
+    ;(h.engine as unknown as { deps: { attachmentDirs: (id: string) => string[] } }).deps.attachmentDirs = (id) => [`/data/attachments/${id}`]
+    const t = h.engine.createTask({ goal: 'g', config: relayConfig(['m:x']) })
+    const atts = [
+      { name: 'shot.png', path: '/data/attachments/x/a-shot.png', mime: 'image/png', size: 2048 },
+      { name: 'notes.txt', path: '/data/attachments/x/b-notes.txt', mime: 'text/plain', size: 5, text: 'hello' }
+    ]
+    await h.engine.send(t.id, '이거 봐줘', atts)
+    expect(prompts[0]).toContain('# 첨부 파일')
+    expect(prompts[0]).toContain('shot.png (image/png, 2KB): /data/attachments/x/a-shot.png')
+    expect(prompts[0]).toContain('```\nhello\n```')
+    expect(dirs[0]).toEqual([`/data/attachments/${t.id}`])
+    const u = h.store.listItems(t.id).find((i) => i.kind === 'user')!
+    expect(u.content).toBe('이거 봐줘')
+    expect((u.meta!.attachments as { text?: string }[])[1].text).toBeUndefined()
+  })
+})

@@ -176,6 +176,12 @@ export class Orchestrator {
     return next
   }
 
+  /** 사람이 하위 작업에 '즉시 보내기'로 끼어들었으면 그 실행까지 끝날 때를 기다린다 */
+  private async whenIdle(taskId: string): Promise<void> {
+    await new Promise((r) => setTimeout(r, 20))
+    while (this.d.engine.isBusy(taskId)) await new Promise((r) => setTimeout(r, 200))
+  }
+
   private get(id: string): Task & { orch: OrchState } {
     const t = this.d.engine.getTask(id)
     if (!t?.orch) throw new Error('오케스트레이션 작업이 아닙니다.')
@@ -267,6 +273,7 @@ export class Orchestrator {
       void this.d.engine
         .send(child.id, childPrompt(this.get(id), s, depResults))
         .catch(() => undefined)
+        .then(() => this.whenIdle(child.id))
         .then(() => this.onChildFinished(id, key))
     } catch (e) {
       this.setSub(id, key, { status: 'failed', note: `시작 실패: ${(e as Error).message}`.slice(0, 300) })
@@ -352,6 +359,7 @@ export class Orchestrator {
       void this.d.engine
         .send(s.taskId, text.trim())
         .catch(() => undefined)
+        .then(() => this.whenIdle(s.taskId!))
         .then(() => this.onChildFinished(id, key))
     }).then(() => this.updatePhaseLocked(id))
   }

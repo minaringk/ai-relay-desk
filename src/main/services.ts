@@ -1,4 +1,5 @@
 // 메인 프로세스 서비스 묶음: 설정, 키, 프로바이더 레지스트리
+import { Attachments } from './attachments'
 import { PermissionBroker, type PermissionAnswer, type PermissionQuestion } from '../core/node/permissionBroker'
 import { app } from 'electron'
 import { join } from 'node:path'
@@ -69,16 +70,21 @@ export class Services {
   projects?: import('./projects').Projects
   /** CLI 작업자의 권한 질문을 화면에 띄우는 함수 (EngineHost가 연결) */
   permissionAsk?: (q: PermissionQuestion, signal: AbortSignal) => Promise<PermissionAnswer>
+  /** 첨부 파일 저장소 */
+  readonly attachments!: import('./attachments').Attachments
   readonly permissions = new PermissionBroker({ ask: (q, signal) => (this.permissionAsk ? this.permissionAsk(q, signal) : Promise.resolve('deny')) })
 
   constructor() {
     this.dataDir = app.getPath('userData')
+    ;(this as { attachments: Attachments }).attachments = new Attachments(this.dataDir)
     this.settings = new SettingsFile(join(this.dataDir, 'settings.json'))
     this.prices = new PricesFile(join(this.dataDir, 'prices.json'))
     this.secrets = new SecretStore(join(this.dataDir, 'secrets.enc.json'))
     this.limitsFile = new JsonFile(join(this.dataDir, 'limits.json'), () => ({}))
     this.limitsCache = this.limitsFile.read()
     this.extras = {
+      // 스모크 테스트용: Mock 답을 천천히 (실행 중 동작 확인)
+      mockChunkDelayMs: process.env['RELAY_SMOKE'] && process.env['RELAY_MOCK_DELAY'] ? Number(process.env['RELAY_MOCK_DELAY']) : undefined,
       createCli: (cfg) => {
         const path = this.cliStatus[cfg.id]?.path
         if (!path) return undefined

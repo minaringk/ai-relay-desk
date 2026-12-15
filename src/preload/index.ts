@@ -4,7 +4,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 const EVENT_CHANNELS = ['chat:event', 'engine:event', 'approval:request', 'approval:cancel', 'explorer:event', 'limits:event', 'term:event', 'automations:event', 'hooks:event'] as const
 type EventChannel = (typeof EVENT_CHANNELS)[number]
 
-const INVOKE_PREFIX = /^(app|settings|prices|secrets|providers|chat|dialog|tasks|usage|cli|approval|explorer|limits|debug|term|orch|projects|cleanup|automations|ports|cli|hooks):/
+const INVOKE_PREFIX = /^(app|settings|prices|secrets|providers|chat|dialog|tasks|usage|cli|approval|explorer|limits|debug|term|orch|projects|cleanup|automations|ports|cli|hooks|attach):/
 
 const invoke = (channel: string, ...args: unknown[]) => {
   if (!INVOKE_PREFIX.test(channel)) return Promise.reject(new Error('허용되지 않은 채널: ' + channel))

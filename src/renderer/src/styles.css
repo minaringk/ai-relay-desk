@@ -605,3 +605,19 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 5
 .orch-phase.reviewing { color: var(--accent-text, var(--accent)); border-color: var(--accent); }
 .flow-switch { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; flex-basis: 100%; }
 .flow-select { cursor: pointer; padding: 1px 6px; height: auto; width: auto; }
+
+/* 입력창: 첨부 · 미리 보내기/즉시 보내기 */
+.composer-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.composer-main textarea { width: 100%; }
+.composer-actions { display: flex; gap: 6px; align-items: center; }
+.attach-btn .ico { width: 16px; height: 16px; }
+.attach-pending, .attach-list { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.attach-list { margin-top: 6px; }
+.attach-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; font-size: 11.5px; max-width: 220px; background: var(--bg-elev); position: relative; }
+.attach-chip .ico { width: 13px; height: 13px; flex: none; }
+.attach-chip .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-chip.img { padding: 2px; }
+.attach-chip img { max-height: 72px; max-width: 120px; border-radius: 4px; display: block; }
+.attach-chip .x { background: var(--bg); border: 1px solid var(--border); color: var(--muted); border-radius: 50%; width: 16px; height: 16px; display: grid; place-items: center; cursor: pointer; padding: 0; }
+.attach-chip.img .x { position: absolute; top: -6px; right: -6px; }
+.attach-chip .x .ico { width: 10px; height: 10px; }

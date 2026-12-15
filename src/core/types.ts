@@ -29,6 +29,19 @@ export interface RunRequest {
   temperature?: number
   /** CLI 프로바이더의 작업 폴더 */
   cwd?: string
+  /** 작업 폴더 밖에서 읽기를 허락할 폴더 (첨부 파일 등). CLI가 지원하면 --add-dir 등으로 */
+  extraDirs?: string[]
+}
+
+/** 메시지에 붙인 파일 (앱 데이터의 attachments/ 아래에 복사해 둔 것) */
+export interface Attachment {
+  name: string
+  /** 저장된 절대 경로 */
+  path: string
+  mime: string
+  size: number
+  /** 작은 텍스트 파일이면 내용 (프롬프트에 그대로 넣음) */
+  text?: string
 }
 
 export type StreamEvent = { type: 'text'; delta: string } | { type: 'status'; message: string }

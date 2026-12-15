@@ -1,23 +1,23 @@
-import { useEffect, useRef, useState } from 'react'
-import type { ChatMessage, Usage } from '@core/types'
-import { api, type ChatEvent, type ProviderStatus } from '../api'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { ChatMessage } from '@core/types'
+import { api, type ProviderStatus } from '../api'
+import { chatStore, type Msg } from '../chatStore'
+import { AttachButton, AttachmentChip, PendingAttachments, attachmentsText, useAttachments } from '../components/Attachments'
 import { ModelSelect } from '../components/ModelSelect'
 import { Markdown } from '../components/Markdown'
 import { Resizer, useStoredSize } from '../components/Resizer'
 import { enterToSend, modelColor, modelLabel, uid } from '../util'
 
-interface Msg extends ChatMessage {
-  model?: string
-  error?: string
-  usage?: Usage
-}
-
-/** 단일 모델과의 빠른 채팅 (어댑터·키 동작 확인용) */
+/** 단일 모델과의 빠른 채팅 (어댑터·키 동작 확인용). 대화는 chatStore에 있어 화면을 나갔다 와도 남는다 */
 export function ChatView({ providers, defaultModel }: { providers: ProviderStatus[]; defaultModel?: string }) {
-  const [model, setModel] = useState(defaultModel ?? '')
-  const [msgs, setMsgs] = useState<Msg[]>([])
+  const st = useSyncExternalStore(chatStore.subscribe, chatStore.get)
+  const { msgs, chatId } = st
+  const model = st.model
+  const setModel = (m: string) => chatStore.set({ model: m })
+  const setMsgs = (f: Msg[] | ((m: Msg[]) => Msg[])) => chatStore.set((s) => ({ msgs: typeof f === 'function' ? f(s.msgs) : f }))
+  const setChatId = (id: string | null) => chatStore.set({ chatId: id })
   const [input, setInput] = useState('')
-  const [chatId, setChatId] = useState<string | null>(null)
+  const att = useAttachments('chat')
   const [composerH, setComposerH, resetComposerH] = useStoredSize('composer', 76, 44, 560)
   const endRef = useRef<HTMLDivElement>(null)
 
@@ -26,35 +26,21 @@ export function ChatView({ providers, defaultModel }: { providers: ProviderStatu
   }, [defaultModel, model])
 
   useEffect(() => {
-    return api.on<ChatEvent>('chat:event', (ev) => {
-      if (ev.chatId !== chatId) return
-      setMsgs((m) => {
-        const last = m[m.length - 1]
-        if (!last || last.role !== 'assistant') return m
-        const copy = { ...last }
-        if (ev.type === 'stream' && ev.event.type === 'text') copy.content += ev.event.delta
-        if (ev.type === 'done') {
-          copy.content = ev.result.text || copy.content
-          copy.usage = ev.result.usage
-          if (ev.result.error) copy.error = `[${ev.result.error.kind}] ${ev.result.error.message}`
-        }
-        if (ev.type === 'error') copy.error = `[${ev.error.kind}] ${ev.error.message}`
-        return [...m.slice(0, -1), copy]
-      })
-      if (ev.type !== 'stream') setChatId(null)
-    })
-  }, [chatId])
-
-  useEffect(() => endRef.current?.scrollIntoView({ block: 'end' }), [msgs])
+    endRef.current?.scrollIntoView({ block: 'end' })
+  }, [msgs])
 
   const send = async () => {
     const text = input.trim()
-    if (!text || !model || chatId) return
-    const history: ChatMessage[] = [...msgs.filter((m) => !m.error && m.content).map(({ role, content }) => ({ role, content })), { role: 'user', content: text }]
+    if ((!text && !att.list.length) || !model || chatId) return
+    const files = att.list
+    // 첨부는 경로·작은 텍스트 내용을 메시지에 붙여 보낸다 (CLI 모델은 경로에서 직접 읽음)
+    const content = files.length ? `${text}\n\n${attachmentsText(files)}` : text
+    const history: ChatMessage[] = [...msgs.filter((m) => !m.error && m.content).map(({ role, content: c, attachments }) => ({ role, content: attachments?.length ? `${c}\n\n${attachmentsText(attachments)}` : c })), { role: 'user', content }]
     const id = uid()
     setChatId(id)
-    setMsgs((m) => [...m, { role: 'user', content: text }, { role: 'assistant', content: '', model }])
+    setMsgs((m) => [...m, { role: 'user', content: text, attachments: files.map(({ text: _t, ...a }) => a) }, { role: 'assistant', content: '', model }])
     setInput('')
+    att.clear()
     await api.chat.send(id, model, history)
   }
 
@@ -83,27 +69,39 @@ export function ChatView({ providers, defaultModel }: { providers: ProviderStatu
                 )}
               </div>
             )}
-            {m.content ? <Markdown text={m.content} /> : !m.error && <span className="typing">●●●</span>}
+            {m.content ? <Markdown text={m.content} /> : !m.error && m.role === 'assistant' && <span className="typing">●●●</span>}
+            {!!m.attachments?.length && (
+              <div className="attach-list">
+                {m.attachments.map((f) => (
+                  <AttachmentChip key={f.path} f={f} />
+                ))}
+              </div>
+            )}
             {m.error && <div className="error-text">{m.error}</div>}
           </div>
         ))}
         <div ref={endRef} />
       </div>
-      <div className="composer">
+      <div className="composer" onDrop={att.onDrop} onDragOver={(e) => e.preventDefault()}>
         <Resizer axis="y" edge="top" invert value={composerH} onChange={setComposerH} onReset={resetComposerH} />
-        <textarea
-          style={{ height: composerH }}
-          placeholder="메시지 (Enter 전송 · Shift+Enter 줄바꿈)"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => enterToSend(e, () => void send())}
-        />
+        <div className="composer-main">
+          <PendingAttachments a={att} />
+          <textarea
+            style={{ height: composerH }}
+            placeholder="메시지 (Enter 전송 · Shift+Enter 줄바꿈 · 파일·사진은 📎·붙여 넣기·끌어다 놓기)"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onPaste={att.onPaste}
+            onKeyDown={(e) => enterToSend(e, () => void send())}
+          />
+        </div>
+        <AttachButton a={att} />
         {chatId ? (
           <button className="btn danger" onClick={() => api.chat.stop(chatId)}>
             중지
           </button>
         ) : (
-          <button className="btn primary" disabled={!model || !input.trim()} onClick={send}>
+          <button className="btn primary" disabled={!model || (!input.trim() && !att.list.length) || att.busy} onClick={send}>
             전송
           </button>
         )}

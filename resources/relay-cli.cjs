@@ -14,7 +14,7 @@ const HELP = `relay — AI Relay Desk CLI (앱이 켜져 있어야 합니다)
   relay new "<목표>" [--dir 폴더] [--worktree] [--flow relay|crosscheck|tester]
                      [--model claude-cli:sonnet,codex-cli:default] [--reviewer ref] [--verify "npm test"]
                      [--title 제목] [--no-start] [--wait] [--timeout 초]
-  relay send <id> "<메시지>" [--wait]
+  relay send <id> "<메시지>" [--now] [--wait]   실행 중이면 미리 보내기, --now는 즉시 보내기
   relay wait <id> [--timeout 600]
   relay stop <id>
   relay changes <id>
@@ -115,9 +115,9 @@ async function main() {
     }
     case 'send': {
       const id = need(rest[0], '작업 id')
-      const r = await call('tasks.send', { id, text: need(rest.slice(1).join(' '), '메시지') })
+      const r = await call('tasks.send', { id, text: need(rest.slice(1).join(' '), '메시지'), now: !!flags.now })
       if (flags.wait) return printWait(await call('tasks.wait', { id, timeout: flags.timeout }), json)
-      return out(r, (x) => (x.queued ? '대기열에 넣었습니다 (지금 차례가 끝나면 전달).' : '보냈습니다.'))
+      return out(r, (x) => (x.interrupted ? '지금 차례를 멈추고 바로 보냈습니다.' : x.queued ? '대기열에 넣었습니다 (지금 차례가 끝나면 전달).' : '보냈습니다.'))
     }
     case 'wait':
       return printWait(await call('tasks.wait', { id: need(rest[0], '작업 id'), timeout: flags.timeout }), json)

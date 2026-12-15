@@ -14,7 +14,7 @@ import { validateTaskConfig } from '../core/engine'
 import { redactSecrets } from '../core/explorer/redact'
 import { agyQuotaFamily } from '../core/quota'
 import { estimateCost } from '../core/pricing'
-import type { ChatMessage, RoleName, Settings, Task, TaskConfig } from '../core/types'
+import type { Attachment, ChatMessage, RoleName, Settings, Task, TaskConfig } from '../core/types'
 import type { EngineHost } from './engineHost'
 import type { ExplorerHost, TakeoverInput } from './explorerHost'
 import type { ExplorerQuery, ExplorerSource } from '../core/explorer/types'
@@ -127,6 +127,10 @@ export function registerIpc(s: Services): void {
 
   // ---------- 단일 채팅 ----------
   const chats = new Map<string, AbortController>()
+  // ---------- 첨부 ----------
+  ipcMain.handle('attach:save', (_e, scope: string, name: string, base64: string, mime?: string) => s.attachments.save(String(scope), String(name), Buffer.from(String(base64 ?? ''), 'base64'), mime))
+  ipcMain.handle('attach:preview', (_e, path: string) => s.attachments.preview(String(path ?? '')))
+
   ipcMain.handle('chat:send', (_e, chatId: string, ref: string, messages: ChatMessage[], system?: string) => {
     const { providerId, model } = parseModelRef(ref)
     const p = s.getProvider(providerId)
@@ -137,7 +141,7 @@ export function registerIpc(s: Services): void {
     const ac = new AbortController()
     chats.set(chatId, ac)
     void p
-      .run({ model, messages, system }, (ev) => broadcast('chat:event', { chatId, type: 'stream', event: ev }), ac.signal)
+      .run({ model, messages, system, extraDirs: s.attachments.dirsFor('chat') }, (ev) => broadcast('chat:event', { chatId, type: 'stream', event: ev }), ac.signal)
       .then((r) => broadcast('chat:event', { chatId, type: 'done', result: r }))
       .catch((e) => broadcast('chat:event', { chatId, type: 'error', error: { kind: 'other', message: String(e) } }))
       .finally(() => chats.delete(chatId))
@@ -267,8 +271,15 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     return nt
   })
   // 실행 중이면 대기열에 넣고, 아니면 바로 보낸다 (text 없으면 대기열만 이어서 보냄)
-  ipcMain.handle('tasks:send', (_e, id: string, text?: string) => {
-    void engine.submit(id, typeof text === 'string' ? text : undefined).catch((err) => console.error('[engine]', err))
+  ipcMain.handle('tasks:send', (_e, id: string, text?: string, attachments?: Attachment[]) => {
+    void engine.submit(id, typeof text === 'string' ? text : undefined, cleanAttachments(s, attachments)).catch((err) => console.error('[engine]', err))
+  })
+  /** 즉시 보내기: 실행 중이면 지금 차례를 멈추고 바로 보냄 (미리 보낸 대기열은 이어서) */
+  ipcMain.handle('tasks:sendNow', (_e, id: string, text: string, attachments?: Attachment[]) => {
+    void engine.sendNow(id, String(text ?? ''), cleanAttachments(s, attachments)).catch((err) => console.error('[engine]', err))
+  })
+  ipcMain.handle('tasks:queueNow', (_e, id: string, index: number) => {
+    void engine.sendQueuedNow(id, Number(index)).catch((err) => console.error('[engine]', err))
   })
   ipcMain.handle('tasks:unqueue', (_e, id: string, index: number) => engine.removeQueued(id, index))
   ipcMain.handle('tasks:stop', (_e, id: string) => engine.stop(id))
@@ -555,4 +566,15 @@ export function registerHookIpc(h: HookRunner, host: EngineHost): void {
   ipcMain.handle('hooks:save', (_e, list: Hook[]) => h.save(Array.isArray(list) ? list : []))
   /** 테스트 실행: 가장 최근 작업(없으면 빈 값)을 넣어 한 번 실행 */
   ipcMain.handle('hooks:test', (_e, hook: Hook) => h.run({ ...hook, id: hook.id || 'test' }, hook.event, host.store.listTasks()[0]))
+}
+
+/** 렌더러가 보낸 첨부 목록: 앱 첨부 폴더 안의 파일만 받는다 */
+function cleanAttachments(s: Services, list: unknown): Attachment[] | undefined {
+  if (!Array.isArray(list) || !list.length) return undefined
+  const root = s.attachments.root + '/'
+  const out = list
+    .filter((a): a is Attachment => !!a && typeof a === 'object' && typeof (a as Attachment).path === 'string' && (a as Attachment).path.startsWith(root) && existsSync((a as Attachment).path))
+    .slice(0, 20)
+    .map((a) => ({ name: String(a.name).slice(0, 200), path: a.path, mime: String(a.mime).slice(0, 100), size: Number(a.size) || 0, ...(typeof a.text === 'string' ? { text: a.text.slice(0, 100_000) } : {}) }))
+  return out.length ? out : undefined
 }

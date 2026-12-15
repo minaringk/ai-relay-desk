@@ -30,6 +30,7 @@ import {
   type Task,
   type TaskConfig,
   type TimelineItem,
+  type Attachment,
   type TimelineKind,
   type OrchState,
   type WorktreeInfo
@@ -63,6 +64,8 @@ export interface EngineDeps {
   sleep?(ms: number, signal: AbortSignal): Promise<void>
   /** 쿼터 그룹 (기본: providerId). agy처럼 모델군별 한도가 있는 프로바이더용 */
   quotaGroupOf?(ref: string): string
+  /** 이 작업의 첨부 파일 폴더 (CLI가 작업 폴더 밖에서 읽을 수 있게) */
+  attachmentDirs?(taskId: string): string[] | undefined
   newId?(): string
   now?(): number
 }
@@ -127,6 +130,22 @@ export function extractNotes(text: string): string[] {
     .filter((x): x is string => !!x)
     .map((x) => x.slice(0, 500))
     .slice(0, 5)
+}
+
+interface QueueItem {
+  text: string
+  attachments?: Attachment[]
+}
+
+/** 첨부 파일 안내 (프롬프트에 붙임) */
+export function attachmentsPrompt(atts: Attachment[]): string {
+  const kb = (n: number) => (n < 1024 ? `${n}B` : `${Math.round(n / 1024)}KB`)
+  const lines = ['# 첨부 파일 (사용자가 붙임 — 필요하면 경로에서 직접 읽어라. 이미지는 이미지로 열어 봐라)']
+  for (const a of atts) {
+    lines.push(`- ${a.name} (${a.mime}, ${kb(a.size)}): ${a.path}`)
+    if (a.text !== undefined) lines.push('```', a.text.slice(0, 100_000), '```')
+  }
+  return lines.join('\n')
 }
 
 export function chainFor(config: TaskConfig, role: RoleName): string[] {
@@ -243,34 +262,71 @@ export class Engine {
     return this.runs.has(taskId)
   }
 
-  private queues = new Map<string, string[]>()
+  private queues = new Map<string, QueueItem[]>()
+  /** 즉시 보내기로 지금 차례를 멈추고 새 메시지를 보내는 중 */
+  private interrupting = new Set<string>()
 
+  /** 화면 표시용 대기열 (첨부가 있으면 📎 개수) */
   getQueue(taskId: string): string[] {
-    return [...(this.queues.get(taskId) ?? [])]
+    return (this.queues.get(taskId) ?? []).map((q) => (q.attachments?.length ? `${q.text} 📎${q.attachments.length}` : q.text))
   }
 
-  private setQueue(taskId: string, q: string[]): void {
+  private setQueue(taskId: string, q: QueueItem[]): void {
     if (q.length) this.queues.set(taskId, q)
     else this.queues.delete(taskId)
-    this.deps.emit({ type: 'queue', taskId, queue: [...q] })
+    this.deps.emit({ type: 'queue', taskId, queue: this.getQueue(taskId) })
+  }
+
+  /** 실행 중이거나 즉시 보내기로 다음 실행을 준비 중 (오케스트레이터가 끝났는지 볼 때) */
+  isBusy(taskId: string): boolean {
+    return this.runs.has(taskId) || this.interrupting.has(taskId)
+  }
+
+  /**
+   * 즉시 보내기: 실행 중이면 지금 차례를 멈추고(지금까지 받은 답은 남김) 이 메시지를 바로 보낸다.
+   * 미리 보내 둔 대기열은 그대로 두고, 이 메시지가 끝나면 이어서 보낸다.
+   */
+  async sendNow(taskId: string, text: string, attachments?: Attachment[]): Promise<void> {
+    this.mustTask(taskId)
+    if (!text.trim() && !attachments?.length) return
+    if (this.runs.has(taskId)) {
+      this.interrupting.add(taskId)
+      try {
+        this.stop(taskId)
+        for (let i = 0; i < 600 && this.runs.has(taskId); i++) await new Promise((r) => setTimeout(r, 50))
+      } finally {
+        this.interrupting.delete(taskId)
+      }
+    }
+    await this.send(taskId, text.trim(), attachments, { interrupted: true })
+  }
+
+  /** 대기열의 한 항목을 지금 바로 보내기 (지금 차례를 멈추고) */
+  async sendQueuedNow(taskId: string, index: number): Promise<void> {
+    const q = [...(this.queues.get(taskId) ?? [])]
+    const item = q[index]
+    if (!item) return
+    q.splice(index, 1)
+    this.setQueue(taskId, q)
+    await this.sendNow(taskId, item.text, item.attachments)
   }
 
   /**
    * 지시 보내기. 실행 중이면 대기열에 넣어 두고, 지금 차례가 정상으로 끝나면 순서대로 이어서 보낸다.
    * 실행 중이 아니면 대기열에 남은 것부터(순서 유지) 보낸다. text 없이 부르면 대기열만 이어서 보낸다.
    */
-  async submit(taskId: string, text?: string): Promise<void> {
+  async submit(taskId: string, text?: string, attachments?: Attachment[]): Promise<void> {
     this.mustTask(taskId)
-    const q = this.getQueue(taskId)
-    if (text?.trim()) q.push(text.trim())
-    if (this.runs.has(taskId) || !q.length) return this.setQueue(taskId, q)
+    const q = [...(this.queues.get(taskId) ?? [])]
+    if (text?.trim() || attachments?.length) q.push({ text: text?.trim() ?? '', attachments: attachments?.length ? attachments : undefined })
+    if (this.isBusy(taskId) || !q.length) return this.setQueue(taskId, q)
     const next = q.shift()!
     this.setQueue(taskId, q)
-    await this.send(taskId, next)
+    await this.send(taskId, next.text, next.attachments)
   }
 
   removeQueued(taskId: string, index: number): void {
-    const q = this.getQueue(taskId)
+    const q = [...(this.queues.get(taskId) ?? [])]
     if (index < 0 || index >= q.length) return
     q.splice(index, 1)
     this.setQueue(taskId, q)
@@ -281,14 +337,21 @@ export class Engine {
   }
 
   /** 사용자 입력을 받아 작업의 흐름을 실행 */
-  async send(taskId: string, text: string): Promise<void> {
+  async send(taskId: string, text: string, attachments?: Attachment[], opts: { interrupted?: boolean } = {}): Promise<void> {
     if (this.runs.has(taskId)) throw new Error('이미 실행 중인 작업입니다.')
     const task = this.mustTask(taskId)
     const rs: RunState = { abort: new AbortController(), recentN: this.deps.getSettings().handoffRecentMessages || 8 }
     this.runs.set(taskId, rs)
     // 새 메시지는 남아 있던 질문에 대한 답으로 본다
     this.setTask(taskId, { status: 'running', question: undefined })
-    const userItem = this.addItem(taskId, 'user', text)
+    const userItem = this.addItem(
+      taskId,
+      'user',
+      text,
+      attachments?.length || opts.interrupted ? { ...(attachments?.length ? { attachments: attachments.map(({ text: _t, ...a }) => a) } : {}), ...(opts.interrupted ? { interrupted: true } : {}) } : undefined
+    )
+    // 첨부 파일: 경로를 알려 주고(CLI 에이전트가 직접 읽음), 작은 텍스트 파일은 내용도 넣는다
+    if (attachments?.length) text = `${text}\n\n${attachmentsPrompt(attachments)}`
     // 사람이 남긴 메모가 새로 바뀌었으면 이번 요청에 붙여 전달
     const memo = task.memo
     if (memo?.text.trim() && (!memo.deliveredAt || memo.updatedAt > memo.deliveredAt)) {
@@ -318,7 +381,7 @@ export class Engine {
       ok = true
     } catch (e) {
       if (e instanceof StopError) {
-        this.addItem(taskId, 'system', e.message || '중지됨')
+        this.addItem(taskId, 'system', this.interrupting.has(taskId) ? '즉시 보내기: 지금 차례를 멈추고 새 메시지를 보냅니다.' : e.message || '중지됨')
         this.setTask(taskId, { status: 'stopped' })
       } else {
         this.addItem(taskId, 'error', e instanceof Error ? e.message : String(e))
@@ -610,13 +673,19 @@ export class Engine {
       rs.callRoleName = role
     }
     let streamed = ''
+    // 스트리밍 중에도 받은 글을 조금씩 저장 (화면을 나갔다 들어와도 지금까지 온 글이 보이게)
+    let savedAt = 0
     const result = await provider
       .run(
-        { model, system, messages: [{ role: 'user', content }], cwd: task.workdir },
+        { model, system, messages: [{ role: 'user', content }], cwd: task.workdir, extraDirs: this.deps.attachmentDirs?.(taskId) },
         (e) => {
           if (e.type === 'text') {
             streamed += e.delta
             this.deps.emit({ type: 'delta', taskId, itemId, delta: e.delta })
+            if (this.now() - savedAt > 700) {
+              savedAt = this.now()
+              this.deps.store.updateItem(itemId, { content: streamed })
+            }
           } else {
             this.deps.emit({ type: 'item-update', taskId, itemId, meta: { ...meta, streaming: true, status: e.message } })
           }
@@ -641,7 +710,9 @@ export class Engine {
     const usage = result.usage
     if (result.error) {
       const partial = result.text || streamed
-      this.updateItem(taskId, itemId, `${partial ? partial + '\n\n' : ''}(실패) [${result.error.kind}] ${result.error.message}`, { ...meta, error: result.error, usage })
+      // 사람이 멈춘 것(중지·즉시 보내기)은 오류가 아니라 중단으로 표시
+      if (callAbort.signal.aborted) this.updateItem(taskId, itemId, `${partial ? partial + '\n\n' : ''}⏹ 중단됨`, { ...meta, stopped: true, usage })
+      else this.updateItem(taskId, itemId, `${partial ? partial + '\n\n' : ''}(실패) [${result.error.kind}] ${result.error.message}`, { ...meta, error: result.error, usage })
       return { ok: false, text: partial, model: ref, error: result.error, itemId }
     }
     const { text, ledger } = applyLedgerUpdate(this.mustTask(taskId).ledger, result.text)

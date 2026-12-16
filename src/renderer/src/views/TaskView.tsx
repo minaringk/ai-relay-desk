@@ -1,9 +1,10 @@
-import { AlertTriangle, Clock, Download, Folder, MessageCircleQuestion, Play, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Clock, Download, Folder, Loader2, MessageCircleQuestion, Play, Terminal, X, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
+import { stripAnsi } from '@core/markdown'
 import { api, errMsg, tasks, type Attachment, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
-import { Markdown } from '../components/Markdown'
+import { InlineMarkdown, Markdown } from '../components/Markdown'
 import { ChainEditor } from '../components/ChainEditor'
 import { Resizer, useStoredSize } from '../components/Resizer'
 import { ChangesPanel } from '../components/ChangesPanel'
@@ -42,6 +43,7 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
   const [composerH, setComposerH, resetComposerH] = useStoredSize('composer', 76, 44, 560)
   const endRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const reloading = useRef(false)
 
   const load = useCallback(async () => {
     const r = await tasks.get(taskId)
@@ -81,13 +83,26 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
         return
       }
       if (e.taskId !== taskId) return
+      let gap = false
       setItems((xs) =>
         xs.map((i) => {
           if (i.id !== e.itemId) return i
-          if (e.type === 'delta') return { ...i, content: i.content + e.delta }
+          if (e.type === 'delta') {
+            const have = i.content.length
+            if (have === e.offset) return { ...i, content: i.content + e.delta }
+            // 이미 받은 조각(불러온 최신본에 들어 있음)이면 그대로
+            if (have >= e.offset + e.delta.length) return i
+            // 중간 조각을 놓침 (화면을 막 다시 연 경우 등) → 최신본을 다시 불러온다
+            gap = true
+            return i
+          }
           return { ...i, content: e.content ?? i.content, meta: e.meta ?? i.meta }
         })
       )
+      if (gap && !reloading.current) {
+        reloading.current = true
+        setTimeout(() => void load().finally(() => (reloading.current = false)), 150)
+      }
     })
   }, [taskId, load])
 
@@ -449,7 +464,11 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
       )
     }
     case 'system':
-      return <div className="event">{item.content}</div>
+      return (
+        <div className={`event ${meta.verdict === 'PASS' ? 'pass' : meta.verdict === 'FAIL' ? 'fail' : ''}`}>
+          <InlineMarkdown text={item.content} />
+        </div>
+      )
     case 'import':
       return (
         <details className="import-block">
@@ -459,10 +478,8 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
       )
     case 'error':
       return <div className="event error"><AlertTriangle className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {item.content}</div>
-    case 'command': {
-      const code = meta.code as number | undefined
-      return <div className={`command ${code === undefined ? '' : code === 0 ? 'ok' : 'fail'}`}>{item.content}</div>
-    }
+    case 'command':
+      return <CommandBlock content={item.content} code={meta.code as number | undefined} />
     case 'assistant': {
       const c = modelColor(item.model, providers)
       const usage = meta.usage as { input: number; output: number } | undefined
@@ -480,12 +497,12 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
             {typeof meta.verdict === 'string' && <span className={`verdict ${meta.verdict}`}>{meta.verdict}</span>}
             {!!meta.ledgerUpdated && <span className="tag">Ledger 갱신</span>}
             {usage && (
-              <span className="muted small">
+              <span className="usage" title="입력 · 출력 토큰">
                 in {fmtTokens(usage.input)} · out {fmtTokens(usage.output)}
               </span>
             )}
-            {typeof meta.status === 'string' && streaming && <span className="muted small">{meta.status}</span>}
           </div>
+          {Array.isArray(meta.activity) && meta.activity.length > 0 && <Activity log={meta.activity as string[]} live={streaming} />}
           {item.content ? (
             <Markdown text={item.content} />
           ) : streaming ? (
@@ -498,6 +515,63 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
       )
     }
   }
+}
+
+/** 모델이 한 일(파일 읽기·명령 실행 등) 기록: 받는 중에는 최근 몇 줄, 끝나면 접어 둠 */
+function Activity({ log, live }: { log: string[]; live: boolean }) {
+  const [open, setOpen] = useState(false)
+  const shown = open ? log : log.slice(live ? -4 : 0, live ? undefined : 0)
+  return (
+    <div className={`activity ${live ? 'live' : ''}`}>
+      <button className="link-btn small" onClick={() => setOpen(!open)}>
+        {live ? <Loader2 className="ico spin" /> : <Terminal className="ico" />} 진행 기록 {log.length}개 · {open ? '접기' : live ? '모두 보기' : '펼치기'}
+      </button>
+      {shown.length > 0 && (
+        <ol className="activity-list" start={open ? 1 : log.length - shown.length + 1}>
+          {shown.map((l, i) => (
+            <li key={i} className={live && !open && i === shown.length - 1 ? 'now' : ''}>
+              {l}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
+
+/** 검증 명령 실행 결과: 한 줄 요약 + 펼치면 전체 출력 (실패하면 처음부터 펼침) */
+function CommandBlock({ content, code }: { content: string; code?: number }) {
+  const [cmdLine, ...rest] = content.split('\n')
+  const running = code === undefined
+  const body = stripAnsi(rest.join('\n').replace(/^\((exit -?\d+|실행 중…)\)\n?/, '')).replace(/^\n+|\s+$/g, '')
+  const summary = running ? '실행 중…' : commandSummary(body)
+  const [open, setOpen] = useState(code !== undefined && code !== 0)
+  const Icon = running ? Loader2 : code === 0 ? CheckCircle2 : XCircle
+  return (
+    <div className={`command ${running ? 'running' : code === 0 ? 'ok' : 'fail'}`}>
+      <button className="command-head" onClick={() => body && setOpen(!open)} disabled={!body}>
+        <Icon className={`ico ${running ? 'spin' : ''}`} />
+        <span className="command-state">{running ? '실행 중' : code === 0 ? '통과' : `실패 · exit ${code}`}</span>
+        <Terminal className="ico faint" />
+        <code className="command-line">{cmdLine.replace(/^\$\s*/, '')}</code>
+        {summary && <span className="command-sum">{summary}</span>}
+        {body && <span className="command-toggle">{open ? '접기' : '출력 보기'}</span>}
+      </button>
+      {open && body && <pre className="command-out">{body}</pre>}
+    </div>
+  )
+}
+
+/** 출력에서 결과를 가장 잘 말해 주는 한 줄 (테스트 수·빌드 결과 등) */
+function commandSummary(out: string): string {
+  const lines = out.split('\n').map((l) => l.trim()).filter(Boolean)
+  const pick =
+    [...lines].reverse().find((l) => /^(Tests?|Test Files)\b.*\d/.test(l) && /tests?\b/i.test(l.split(/\s+/)[0] ?? '')) ??
+    [...lines].reverse().find((l) => /\b(\d+\s+(passed|failed|passing|failing)|BUILD (SUCCESSFUL|FAILED)|errors? found)/i.test(l)) ??
+    lines.find((l) => /^npm (ERR!|error) \S/.test(l)) ??
+    lines[lines.length - 1] ??
+    ''
+  return pick.replace(/\s{2,}/g, ' ').slice(0, 140)
 }
 
 /** 사람이 남기는 작업 메모: 저장하면 다음 실행 때 작업자에게 한 번 전달 */

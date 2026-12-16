@@ -2,6 +2,7 @@
 // Electron·Node 의존 없음 — 모든 외부 동작은 EngineDeps로 주입 (테스트에서 MockProvider로 검증)
 import { isHandoffKind } from './errors'
 import { appendToSection, applyLedgerUpdate, emptyLedger, parseLedger } from './ledger'
+import { stripAnsi } from './markdown'
 import { estimateCost, type PriceTable } from './pricing'
 import {
   buildHandoffPacket,
@@ -39,7 +40,8 @@ import {
 export type EngineEvent =
   | { type: 'item'; item: TimelineItem }
   | { type: 'item-update'; taskId: string; itemId: string; content?: string; meta?: Record<string, unknown> }
-  | { type: 'delta'; taskId: string; itemId: string; delta: string }
+  /** offset = 이 조각 앞까지의 글자 수 (화면이 중간 조각을 놓쳤는지 알아보는 용) */
+  | { type: 'delta'; taskId: string; itemId: string; delta: string; offset: number }
   | { type: 'task'; task: Task }
   /** 실행 중에 미리 보내 둔 지시 대기열 */
   | { type: 'queue'; taskId: string; queue: string[] }
@@ -199,6 +201,8 @@ export function nextChainIndex(
 
 export class Engine {
   private runs = new Map<string, RunState>()
+  /** 지금 답을 받는 중인 항목의 최신 본문·진행 기록 (저장은 조금씩 늦으므로 화면 복원은 이걸 씀) */
+  private live = new Map<string, { content: string; meta: Record<string, unknown> }>()
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
   private readonly newId: () => string
   private readonly now: () => number
@@ -473,7 +477,9 @@ export class Engine {
     if (!approved) throw new StopError(`명령 실행이 거부되어 중지했습니다: ${command}`)
     if (rs.abort.signal.aborted) throw new StopError('중지됨')
     const itemId = this.addItem(taskId, 'command', `$ ${command}\n(실행 중…)`, { command, cwd })
-    const res = await this.deps.runCommand(command, cwd, rs.abort.signal)
+    const raw = await this.deps.runCommand(command, cwd, rs.abort.signal)
+    // 색 코드는 화면·모델 프롬프트 모두에 쓸모없고 토큰만 차지한다
+    const res = { ...raw, output: stripAnsi(raw.output) }
     if (rs.abort.signal.aborted) throw new StopError('중지됨')
     this.updateItem(taskId, itemId, `$ ${command}\n(exit ${res.code})\n${res.output.slice(-8000)}`, { command, cwd, code: res.code })
     return res
@@ -673,22 +679,42 @@ export class Engine {
       rs.callRoleName = role
     }
     let streamed = ''
-    // 스트리밍 중에도 받은 글을 조금씩 저장 (화면을 나갔다 들어와도 지금까지 온 글이 보이게)
+    // 받는 중인 글·도구 진행 기록: 메모리에 최신본을 두고(화면 복원용), 저장은 0.7초에 한 번 (마지막 조각도 타이머로 저장)
+    const live = { content: '', meta: { ...meta, streaming: true } as Record<string, unknown> }
+    this.live.set(itemId, live)
+    const activity: string[] = []
     let savedAt = 0
+    let saveTimer: ReturnType<typeof setTimeout> | undefined
+    const save = () => {
+      saveTimer = undefined
+      savedAt = this.now()
+      this.deps.store.updateItem(itemId, { content: live.content, meta: live.meta })
+    }
+    const scheduleSave = () => {
+      if (saveTimer) return
+      const wait = 700 - (this.now() - savedAt)
+      if (wait <= 0) save()
+      else saveTimer = setTimeout(save, wait)
+    }
     const result = await provider
       .run(
         { model, system, messages: [{ role: 'user', content }], cwd: task.workdir, extraDirs: this.deps.attachmentDirs?.(taskId) },
         (e) => {
           if (e.type === 'text') {
+            const offset = streamed.length
             streamed += e.delta
-            this.deps.emit({ type: 'delta', taskId, itemId, delta: e.delta })
-            if (this.now() - savedAt > 700) {
-              savedAt = this.now()
-              this.deps.store.updateItem(itemId, { content: streamed })
-            }
+            live.content = streamed
+            this.deps.emit({ type: 'delta', taskId, itemId, delta: e.delta, offset })
           } else {
-            this.deps.emit({ type: 'item-update', taskId, itemId, meta: { ...meta, streaming: true, status: e.message } })
+            const msg = e.message.trim()
+            if (msg && activity[activity.length - 1] !== msg) {
+              activity.push(msg)
+              if (activity.length > 200) activity.splice(0, activity.length - 200)
+            }
+            live.meta = { ...meta, streaming: true, status: e.message, activity: [...activity] }
+            this.deps.emit({ type: 'item-update', taskId, itemId, meta: live.meta })
           }
+          scheduleSave()
         },
         callAbort.signal
       )
@@ -698,6 +724,10 @@ export class Engine {
         stopReason: 'error',
         error: { kind: 'other' as const, message: e instanceof Error ? e.message : String(e) }
       }))
+      .finally(() => {
+        if (saveTimer) clearTimeout(saveTimer)
+      })
+    if (activity.length) meta.activity = activity
     rs.abort.signal.removeEventListener('abort', onParentAbort)
     if (rs.callAbort === callAbort) {
       rs.callAbort = undefined
@@ -771,6 +801,16 @@ export class Engine {
     return this.deps.store.getTask(id)
   }
 
+  /** 타임라인: 저장본 위에 받는 중인 답의 최신 내용을 덮어 준다 (화면을 나갔다 와도 보던 그대로) */
+  listItems(taskId: string): TimelineItem[] {
+    const items = this.deps.store.listItems(taskId)
+    if (!this.live.size) return items
+    return items.map((i) => {
+      const l = this.live.get(i.id)
+      return l ? { ...i, content: l.content, meta: l.meta } : i
+    })
+  }
+
   private setTask(id: string, patch: Partial<Omit<Task, 'id'>>): void {
     const t = this.deps.store.updateTask(id, patch)
     this.deps.emit({ type: 'task', task: t })
@@ -795,6 +835,8 @@ export class Engine {
 
   private updateItem(taskId: string, itemId: string, content: string, meta?: Record<string, unknown>): void {
     this.deps.store.updateItem(itemId, { content, meta })
+    // 최종본이 저장됐으니 받는 중 상태는 버린다
+    this.live.delete(itemId)
     this.deps.emit({ type: 'item-update', taskId, itemId, content, meta })
   }
 

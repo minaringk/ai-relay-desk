@@ -141,7 +141,7 @@ export class CliServer {
       parentId: t.parentId,
       updatedAt: t.updatedAt
     })
-    const lastAnswer = (id: string) => store.listItems(id).filter((i) => i.kind === 'assistant' && i.content).slice(-1)[0]
+    const lastAnswer = (id: string) => engine.listItems(id).filter((i) => i.kind === 'assistant' && i.content).slice(-1)[0]
     const refs = (v: unknown) => (typeof v === 'string' ? v.split(',') : Array.isArray(v) ? v.map(String) : []).map((x) => x.trim()).filter(Boolean)
     const defaultChain = () => this.s.settings.get().defaultChain
 
@@ -152,7 +152,7 @@ export class CliServer {
       'tasks.get': (p) => {
         const t = task(p.id)
         const n = Math.max(1, Math.min(200, Number(p.last ?? 10)))
-        return { ...summary(t), goal: t.goal, ledger: t.ledger, queue: engine.getQueue(t.id), items: store.listItems(t.id).slice(-n).map((i) => ({ kind: i.kind, model: i.model, role: i.role, content: i.content.slice(0, 20_000), at: i.createdAt })) }
+        return { ...summary(t), goal: t.goal, ledger: t.ledger, queue: engine.getQueue(t.id), items: engine.listItems(t.id).slice(-n).map((i) => ({ kind: i.kind, model: i.model, role: i.role, content: i.content.slice(0, 20_000), at: i.createdAt })) }
       },
       'tasks.create': async (p) => {
         const flow = (p.flow as FlowType) ?? 'relay'

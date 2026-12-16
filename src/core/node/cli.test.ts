@@ -328,3 +328,21 @@ describe('Cursor·Copilot 어댑터', () => {
     expect(a).toEqual(expect.arrayContaining(['--workspace', dir]))
   })
 })
+
+describe('codex 모델 목록', () => {
+  it('codex debug models JSON에서 보이는 모델만 우선순위 순으로', async () => {
+    const { parseCodexModels } = await import('./cli')
+    const out = JSON.stringify({
+      models: [
+        { slug: 'b', display_name: 'B', visibility: 'list', priority: 2 },
+        { slug: 'hidden', visibility: 'hide', priority: 0 },
+        { slug: 'a', display_name: 'A', visibility: 'list', priority: 1, model_messages: { instructions_template: 'x'.repeat(100) } }
+      ]
+    })
+    expect(parseCodexModels(out)).toEqual([
+      { id: 'a', label: 'A' },
+      { id: 'b', label: 'B' }
+    ])
+    expect(parseCodexModels('not json')).toEqual([])
+  })
+})

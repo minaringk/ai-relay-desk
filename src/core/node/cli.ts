@@ -79,6 +79,8 @@ interface CliSpec {
   promptInArgs?: boolean
   /** 모델 목록을 주는 하위 명령 (없으면 설정의 모델 목록) */
   modelsArgs?: string[]
+  /** 모델 목록 출력 해석 (없으면 "id<TAB>이름" 줄) */
+  parseModels?(out: string): ModelInfo[]
   /** stdin으로 보낼 프롬프트 */
   prompt(req: RunRequest, systemInArgs: boolean): string
   systemInArgs: boolean
@@ -350,6 +352,9 @@ const SPECS: Record<CliType, CliSpec> = {
   // codex exec --json [-m model] -C cwd -s sandbox -   (프롬프트는 stdin)
   'cli-codex': {
     systemInArgs: false,
+    // `codex debug models`: 계정에서 쓸 수 있는 모델 카탈로그(JSON)
+    modelsArgs: ['debug', 'models'],
+    parseModels: parseCodexModels,
     args: (model, hasWorkdir, cwd, _system, _prompt, perm) => [
       'exec',
       '--json',
@@ -427,6 +432,19 @@ function scratchDir(): string {
   return d
 }
 
+/** codex debug models → 목록에 보이는(visibility: list) 모델을 우선순위 순으로 */
+export function parseCodexModels(out: string): ModelInfo[] {
+  try {
+    const d = JSON.parse(out) as { models?: { slug?: string; display_name?: string; visibility?: string; priority?: number }[] }
+    return (d.models ?? [])
+      .filter((m) => m.slug && m.visibility !== 'hide')
+      .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
+      .map((m) => ({ id: m.slug!, label: m.display_name || m.slug! }))
+  } catch {
+    return []
+  }
+}
+
 export class CliProvider implements Provider {
   readonly kind = 'cli' as const
   readonly id: string
@@ -443,9 +461,10 @@ export class CliProvider implements Provider {
     if (!args) return fallback
     try {
       const out = await new Promise<string>((res, rej) =>
-        execFile(this.opts.bin, args, { timeout: 30_000, env: { ...process.env, ...this.opts.env } }, (e, o) => (e ? rej(e) : res(String(o))))
+        execFile(this.opts.bin, args, { timeout: 30_000, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, ...this.opts.env } }, (e, o) => (e ? rej(e) : res(String(o))))
       )
-      const models = parseModelLines(out)
+      const spec = SPECS[this.opts.type]
+      const models = spec.parseModels ? spec.parseModels(out) : parseModelLines(out)
       return models.length ? [{ id: 'default' }, ...models] : fallback
     } catch {
       return fallback

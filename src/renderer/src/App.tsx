@@ -78,6 +78,8 @@ export function App() {
     void refresh()
     void refreshTasks()
   }, [refresh, refreshTasks])
+  // 모델 목록이 바뀌면(시작 때 CLI 목록 갱신 등) 다시 불러온다
+  useEffect(() => api.on('providers:event', () => void refresh()), [refresh])
 
   useEffect(
     () =>

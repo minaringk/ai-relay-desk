@@ -135,6 +135,8 @@ app.whenReady().then(async () => {
     setTimeout(() => void explorer.refresh().finally(() => explorer.startWatch()), process.env['RELAY_SMOKE'] ? 0 : 1500)
   // 잔여량: 시작 직후 한 번, 이후 3분마다 (쿼터를 쓰지 않는 조회만)
   if (!process.env['RELAY_SMOKE']) {
+    // 모델 목록 갱신 (codex debug models 등). CLI 감지는 위에서 끝남
+    setTimeout(() => void services.refreshCliModels().catch(() => undefined), 2000)
     void services.refreshLimits()
     setInterval(() => void services.refreshLimits(), 3 * 60_000).unref()
   }

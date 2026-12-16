@@ -237,10 +237,11 @@ a { color: var(--accent-fg); }
 .activity { margin: 0 0 8px; }
 .activity .link-btn { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
 .activity .ico { width: 12px; height: 12px; }
-.activity-list { margin: 4px 0 0; padding: 6px 10px 6px 30px; background: var(--code-bg); border-radius: 6px; font-family: var(--mono); font-size: 11.5px; line-height: 1.6; color: var(--muted); max-height: 260px; overflow: auto; }
-.activity-list li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-list li::marker { color: var(--faint); }
-.activity-list li.now { color: var(--text); }
+.activity-list { margin: 4px 0 0; padding: 6px 10px; background: var(--code-bg); border-radius: 6px; font-size: 12px; line-height: 1.55; color: var(--muted); max-height: 320px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+.activity-list .tool { font-family: var(--mono); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-list .tool.now { color: var(--text); }
+.activity-list .say { font-style: italic; white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.activity-list .say.full { display: block; -webkit-line-clamp: unset; }
 /* 검증 명령: 한 줄 요약 + 펼치면 출력 */
 .command { border: 1px solid var(--border); border-left: 3px solid var(--faint); border-radius: 8px; background: var(--bg-elev); overflow: hidden; max-width: 920px; width: 100%; }
 .command.ok { border-left-color: var(--ok); }

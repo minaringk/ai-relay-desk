@@ -307,6 +307,12 @@ export interface Task {
   updatedAt: number
 }
 
+/** 모델 답의 작업 과정 한 줄: say = 도구를 쓰기 전에 한 말(혼잣말), tool = 도구·명령 사용 */
+export interface ActivityEntry {
+  k: 'say' | 'tool'
+  t: string
+}
+
 export type TimelineKind = 'user' | 'assistant' | 'handoff' | 'system' | 'error' | 'command' | 'import'
 
 export interface TimelineItem {

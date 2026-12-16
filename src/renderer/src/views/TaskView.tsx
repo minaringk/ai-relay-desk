@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Clock, Download, Folder, Loader2, MessageCircleQuestion, Play, Terminal, X, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { RoleName, TimelineItem } from '@core/types'
+import type { ActivityEntry, RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
 import { stripAnsi } from '@core/markdown'
 import { api, errMsg, tasks, type Attachment, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
@@ -502,7 +502,7 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
               </span>
             )}
           </div>
-          {Array.isArray(meta.activity) && meta.activity.length > 0 && <Activity log={meta.activity as string[]} live={streaming} />}
+          {Array.isArray(meta.activity) && meta.activity.length > 0 && <Activity log={meta.activity as (ActivityEntry | string)[]} live={streaming} />}
           {item.content ? (
             <Markdown text={item.content} />
           ) : streaming ? (
@@ -517,23 +517,31 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
   }
 }
 
-/** 모델이 한 일(파일 읽기·명령 실행 등) 기록: 받는 중에는 최근 몇 줄, 끝나면 접어 둠 */
-function Activity({ log, live }: { log: string[]; live: boolean }) {
+/** 작업 과정: 도구를 쓰기 전에 한 말(혼잣말)과 도구·명령 사용. 받는 중에는 최근 몇 줄, 끝나면 접어 둠 */
+function Activity({ log, live }: { log: (ActivityEntry | string)[]; live: boolean }) {
   const [open, setOpen] = useState(false)
-  const shown = open ? log : log.slice(live ? -4 : 0, live ? undefined : 0)
+  const entries = log.map((e) => (typeof e === 'string' ? { k: 'tool' as const, t: e } : e))
+  const shown = open ? entries : live ? entries.slice(-4) : []
+  const says = entries.filter((e) => e.k === 'say').length
   return (
     <div className={`activity ${live ? 'live' : ''}`}>
       <button className="link-btn small" onClick={() => setOpen(!open)}>
-        {live ? <Loader2 className="ico spin" /> : <Terminal className="ico" />} 진행 기록 {log.length}개 · {open ? '접기' : live ? '모두 보기' : '펼치기'}
+        {live ? <Loader2 className="ico spin" /> : <Terminal className="ico" />} 작업 과정 · 생각 {says} · 도구 {entries.length - says} · {open ? '접기' : live ? '모두 보기' : '펼치기'}
       </button>
       {shown.length > 0 && (
-        <ol className="activity-list" start={open ? 1 : log.length - shown.length + 1}>
-          {shown.map((l, i) => (
-            <li key={i} className={live && !open && i === shown.length - 1 ? 'now' : ''}>
-              {l}
-            </li>
-          ))}
-        </ol>
+        <div className="activity-list">
+          {shown.map((e, i) =>
+            e.k === 'say' ? (
+              <div key={i} className={`say ${open ? 'full' : ''}`}>
+                {e.t}
+              </div>
+            ) : (
+              <div key={i} className={`tool ${live && !open && i === shown.length - 1 ? 'now' : ''}`}>
+                › {e.t}
+              </div>
+            )
+          )}
+        </div>
       )}
     </div>
   )

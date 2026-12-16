@@ -32,6 +32,7 @@ import {
   type TaskConfig,
   type TimelineItem,
   type Attachment,
+  type ActivityEntry,
   type TimelineKind,
   type OrchState,
   type WorktreeInfo
@@ -682,7 +683,9 @@ export class Engine {
     // 받는 중인 글·도구 진행 기록: 메모리에 최신본을 두고(화면 복원용), 저장은 0.7초에 한 번 (마지막 조각도 타이머로 저장)
     const live = { content: '', meta: { ...meta, streaming: true } as Record<string, unknown> }
     this.live.set(itemId, live)
-    const activity: string[] = []
+    // 작업 과정: 도구를 쓰기 전에 한 말(혼잣말)과 도구 사용 기록. 본문에는 마지막 도구 사용 뒤의 글(최종 답)만 둔다
+    const activity: ActivityEntry[] = []
+    let seg = ''
     let savedAt = 0
     let saveTimer: ReturnType<typeof setTimeout> | undefined
     const save = () => {
@@ -701,18 +704,22 @@ export class Engine {
         { model, system, messages: [{ role: 'user', content }], cwd: task.workdir, extraDirs: this.deps.attachmentDirs?.(taskId) },
         (e) => {
           if (e.type === 'text') {
-            const offset = streamed.length
+            const offset = seg.length
             streamed += e.delta
-            live.content = streamed
+            seg += e.delta
+            live.content = seg
             this.deps.emit({ type: 'delta', taskId, itemId, delta: e.delta, offset })
           } else {
+            // 도구를 쓰기 시작했으면 지금까지의 글은 최종 답이 아니라 과정 설명 → 작업 과정으로 옮긴다
+            if (seg.trim()) activity.push({ k: 'say', t: seg.trim().slice(0, 4000) })
+            seg = ''
             const msg = e.message.trim()
-            if (msg && activity[activity.length - 1] !== msg) {
-              activity.push(msg)
-              if (activity.length > 200) activity.splice(0, activity.length - 200)
-            }
+            const last = activity[activity.length - 1]
+            if (msg && !(last?.k === 'tool' && last.t === msg)) activity.push({ k: 'tool', t: msg })
+            if (activity.length > 200) activity.splice(0, activity.length - 200)
+            live.content = ''
             live.meta = { ...meta, streaming: true, status: e.message, activity: [...activity] }
-            this.deps.emit({ type: 'item-update', taskId, itemId, meta: live.meta })
+            this.deps.emit({ type: 'item-update', taskId, itemId, content: '', meta: live.meta })
           }
           scheduleSave()
         },
@@ -728,6 +735,7 @@ export class Engine {
         if (saveTimer) clearTimeout(saveTimer)
       })
     if (activity.length) meta.activity = activity
+    const toolUsed = activity.length > 0
     rs.abort.signal.removeEventListener('abort', onParentAbort)
     if (rs.callAbort === callAbort) {
       rs.callAbort = undefined
@@ -740,18 +748,22 @@ export class Engine {
     const usage = result.usage
     if (result.error) {
       const partial = result.text || streamed
+      // 앞선 혼잣말은 작업 과정에 있으니 본문에는 마지막 도구 사용 뒤의 글만
+      const shownPartial = toolUsed ? seg.trim() : partial
       // 사람이 멈춘 것(중지·즉시 보내기)은 오류가 아니라 중단으로 표시
-      if (callAbort.signal.aborted) this.updateItem(taskId, itemId, `${partial ? partial + '\n\n' : ''}⏹ 중단됨`, { ...meta, stopped: true, usage })
-      else this.updateItem(taskId, itemId, `${partial ? partial + '\n\n' : ''}(실패) [${result.error.kind}] ${result.error.message}`, { ...meta, error: result.error, usage })
+      if (callAbort.signal.aborted) this.updateItem(taskId, itemId, `${shownPartial ? shownPartial + '\n\n' : ''}⏹ 중단됨`, { ...meta, stopped: true, usage })
+      else this.updateItem(taskId, itemId, `${shownPartial ? shownPartial + '\n\n' : ''}(실패) [${result.error.kind}] ${result.error.message}`, { ...meta, error: result.error, usage })
       return { ok: false, text: partial, model: ref, error: result.error, itemId }
     }
     const { text, ledger } = applyLedgerUpdate(this.mustTask(taskId).ledger, result.text)
+    // 본문(최종 답): 도구를 썼다면 마지막 도구 사용 뒤의 글. 그런 글이 없으면 전체
+    const shown = (toolUsed && seg.trim() && applyLedgerUpdate('', seg).text.trim()) || text
     if (ledger) this.setLedger(taskId, ledger)
     else if (role === 'worker' && !opts.panel && !opts.ledgerRefresh) {
-      const summary = text.trim().split('\n').find((l) => l.trim())?.slice(0, 80) ?? '(빈 응답)'
+      const summary = shown.trim().split('\n').find((l) => l.trim())?.slice(0, 80) ?? '(빈 응답)'
       this.setLedger(taskId, appendToSection(this.mustTask(taskId).ledger, '완료', `- ${ref}: ${summary} (자동 기록)`))
     }
-    this.updateItem(taskId, itemId, text, { ...meta, usage, ledgerUpdated: !!ledger })
+    this.updateItem(taskId, itemId, shown, { ...meta, usage, ledgerUpdated: !!ledger })
     return { ok: true, text, model: ref, itemId }
   }
 

@@ -313,8 +313,12 @@ const SPECS: Record<CliType, CliSpec> = {
         }
       } else if (o.type === 'assistant' && !o.parent_tool_use_id) {
         const content = (o.message as any)?.content as any[] | undefined
-        const tools = content?.filter((c) => c.type === 'tool_use').map((c) => c.name)
-        if (tools?.length) emit({ type: 'status', message: `도구 사용: ${tools.join(', ')}` })
+        // 도구마다 한 줄: 이름 + 핵심 인자(명령·파일·패턴)
+        for (const c of content?.filter((c) => c.type === 'tool_use') ?? []) {
+          const inp = (c.input ?? {}) as Record<string, unknown>
+          const arg = inp.command ?? inp.file_path ?? inp.path ?? inp.pattern ?? inp.url ?? inp.description ?? ''
+          emit({ type: 'status', message: `도구 사용: ${c.name}${arg ? ` ${String(arg).replace(/\s+/g, ' ').slice(0, 120)}` : ''}` })
+        }
         // 스트리밍이 꺼진 환경 대비
         if (!st.streamed) {
           const t = content?.filter((c) => c.type === 'text').map((c) => c.text).join('') ?? ''

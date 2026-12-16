@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Clock, Download, Folder, Loader2, MessageCircleQuestion, Play, Terminal, X, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { RoleName, TimelineItem } from '@core/types'
+import type { ActivityEntry, RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
 import { stripAnsi } from '@core/markdown'
 import { api, errMsg, tasks, type Attachment, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
@@ -502,7 +502,7 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
               </span>
             )}
           </div>
-          {Array.isArray(meta.activity) && meta.activity.length > 0 && <Activity log={meta.activity as string[]} live={streaming} />}
+          {Array.isArray(meta.activity) && meta.activity.length > 0 && <Trace log={meta.activity as (ActivityEntry | string)[]} live={streaming} />}
           {item.content ? (
             <Markdown text={item.content} />
           ) : streaming ? (
@@ -517,23 +517,57 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
   }
 }
 
-/** 모델이 한 일(파일 읽기·명령 실행 등) 기록: 받는 중에는 최근 몇 줄, 끝나면 접어 둠 */
-function Activity({ log, live }: { log: string[]; live: boolean }) {
-  const [open, setOpen] = useState(false)
-  const shown = open ? log : log.slice(live ? -4 : 0, live ? undefined : 0)
+/** 도구 상태 문구 → 이름·인자 ("도구 사용: Bash npm test" → Bash / npm test) */
+function toolParts(t: string): { name: string; arg: string } {
+  const m = /^(?:도구 사용|명령|단계)\s*:\s*(.*)$/.exec(t)
+  if (!m) return { name: '', arg: t }
+  const body = m[1].trim()
+  if (t.startsWith('명령')) return { name: 'Bash', arg: body }
+  const sp = body.indexOf(' ')
+  return sp < 0 ? { name: body, arg: '' } : { name: body.slice(0, sp), arg: body.slice(sp + 1) }
+}
+
+/** 작업 과정: 혼잣말(흐린 글)과 도구 사용(점 + 이름·인자)을 시간 순서대로 본문 위에 보여 준다 (Claude Code·Codex 방식) */
+function Trace({ log, live }: { log: (ActivityEntry | string)[]; live: boolean }) {
+  const [all, setAll] = useState(false)
+  const entries = log.map((e) => (typeof e === 'string' ? { k: 'tool' as const, t: e } : e))
+  // 길면 앞부분은 접어 둔다 (받는 중에는 최근 것 위주)
+  const KEEP = 6
+  const hidden = all || entries.length <= KEEP + 2 ? 0 : entries.length - KEEP
   return (
-    <div className={`activity ${live ? 'live' : ''}`}>
-      <button className="link-btn small" onClick={() => setOpen(!open)}>
-        {live ? <Loader2 className="ico spin" /> : <Terminal className="ico" />} 진행 기록 {log.length}개 · {open ? '접기' : live ? '모두 보기' : '펼치기'}
-      </button>
-      {shown.length > 0 && (
-        <ol className="activity-list" start={open ? 1 : log.length - shown.length + 1}>
-          {shown.map((l, i) => (
-            <li key={i} className={live && !open && i === shown.length - 1 ? 'now' : ''}>
-              {l}
-            </li>
-          ))}
-        </ol>
+    <div className="trace">
+      {hidden > 0 && (
+        <button className="trace-more" onClick={() => setAll(true)}>
+          ⋯ 앞선 과정 {hidden}개 더 보기
+        </button>
+      )}
+      {entries.slice(hidden).map((e, i, arr) => {
+        const now = live && i === arr.length - 1
+        if (e.k === 'say')
+          return (
+            <div key={i + hidden} className="trace-row say">
+              <span className="trace-dot" />
+              <div className="trace-say">
+                <InlineMarkdown text={e.t} />
+              </div>
+            </div>
+          )
+        const { name, arg } = toolParts(e.t)
+        const fail = /거부|실패/.test(e.t)
+        return (
+          <div key={i + hidden} className={`trace-row tool ${now ? 'now' : ''} ${fail ? 'fail' : ''}`}>
+            {now ? <Loader2 className="trace-dot ico spin" /> : <span className="trace-dot" />}
+            <span className="trace-tool">
+              {name && <b>{name}</b>}
+              {arg && <span className="trace-arg">{arg}</span>}
+            </span>
+          </div>
+        )
+      })}
+      {all && entries.length > KEEP + 2 && (
+        <button className="trace-more" onClick={() => setAll(false)}>
+          접기
+        </button>
       )}
     </div>
   )

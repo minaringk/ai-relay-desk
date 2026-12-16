@@ -167,7 +167,7 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const prices = s.prices.get()
     const usage = store.usageSummary({ taskId: id })
     const cost = usage.reduce((sum, u) => sum + estimateCost(prices, u.model, u.input, u.output), 0)
-    return { task: { ...task, running: engine.isRunning(id) }, items: store.listItems(id), usage, cost, queue: engine.getQueue(id) }
+    return { task: { ...task, running: engine.isRunning(id) }, items: engine.listItems(id), usage, cost, queue: engine.getQueue(id) }
   })
   ipcMain.handle('tasks:validate', (_e, config: TaskConfig, workdir?: string) => validateTaskConfig(config, workdir))
   ipcMain.handle('tasks:create', (_e, input: NewTaskInput) => createTaskFrom(s, host, input))

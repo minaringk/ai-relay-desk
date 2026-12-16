@@ -43,6 +43,7 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
   const [composerH, setComposerH, resetComposerH] = useStoredSize('composer', 76, 44, 560)
   const endRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const reloading = useRef(false)
 
   const load = useCallback(async () => {
     const r = await tasks.get(taskId)
@@ -82,13 +83,26 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
         return
       }
       if (e.taskId !== taskId) return
+      let gap = false
       setItems((xs) =>
         xs.map((i) => {
           if (i.id !== e.itemId) return i
-          if (e.type === 'delta') return { ...i, content: i.content + e.delta }
+          if (e.type === 'delta') {
+            const have = i.content.length
+            if (have === e.offset) return { ...i, content: i.content + e.delta }
+            // 이미 받은 조각(불러온 최신본에 들어 있음)이면 그대로
+            if (have >= e.offset + e.delta.length) return i
+            // 중간 조각을 놓침 (화면을 막 다시 연 경우 등) → 최신본을 다시 불러온다
+            gap = true
+            return i
+          }
           return { ...i, content: e.content ?? i.content, meta: e.meta ?? i.meta }
         })
       )
+      if (gap && !reloading.current) {
+        reloading.current = true
+        setTimeout(() => void load().finally(() => (reloading.current = false)), 150)
+      }
     })
   }, [taskId, load])
 
@@ -487,8 +501,8 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
                 in {fmtTokens(usage.input)} · out {fmtTokens(usage.output)}
               </span>
             )}
-            {typeof meta.status === 'string' && streaming && <span className="muted small">{meta.status}</span>}
           </div>
+          {Array.isArray(meta.activity) && meta.activity.length > 0 && <Activity log={meta.activity as string[]} live={streaming} />}
           {item.content ? (
             <Markdown text={item.content} />
           ) : streaming ? (
@@ -501,6 +515,28 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
       )
     }
   }
+}
+
+/** 모델이 한 일(파일 읽기·명령 실행 등) 기록: 받는 중에는 최근 몇 줄, 끝나면 접어 둠 */
+function Activity({ log, live }: { log: string[]; live: boolean }) {
+  const [open, setOpen] = useState(false)
+  const shown = open ? log : log.slice(live ? -4 : 0, live ? undefined : 0)
+  return (
+    <div className={`activity ${live ? 'live' : ''}`}>
+      <button className="link-btn small" onClick={() => setOpen(!open)}>
+        {live ? <Loader2 className="ico spin" /> : <Terminal className="ico" />} 진행 기록 {log.length}개 · {open ? '접기' : live ? '모두 보기' : '펼치기'}
+      </button>
+      {shown.length > 0 && (
+        <ol className="activity-list" start={open ? 1 : log.length - shown.length + 1}>
+          {shown.map((l, i) => (
+            <li key={i} className={live && !open && i === shown.length - 1 ? 'now' : ''}>
+              {l}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
 }
 
 /** 검증 명령 실행 결과: 한 줄 요약 + 펼치면 전체 출력 (실패하면 처음부터 펼침) */

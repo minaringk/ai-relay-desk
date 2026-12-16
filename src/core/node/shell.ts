@@ -18,13 +18,13 @@ export function isInside(workdir: string, cwd: string): boolean {
 
 const MAX_OUTPUT = 200_000
 
-export function runInWorkdir(command: string, cwd: string, workdir: string, signal: AbortSignal, timeoutMs = 10 * 60_000): Promise<CommandResult> {
+export function runInWorkdir(command: string, cwd: string, workdir: string, signal: AbortSignal, timeoutMs = 10 * 60_000, extraEnv: Record<string, string> = {}): Promise<CommandResult> {
   if (!isInside(workdir, cwd)) return Promise.resolve({ code: -1, output: `거부: ${cwd} 는 작업 폴더(${workdir}) 밖입니다.` })
   return new Promise((resolvePromise) => {
     let output = ''
     const child = spawn('/bin/zsh', ['-lc', command], {
       cwd,
-      env: { ...process.env, CI: '1', FORCE_COLOR: '0' },
+      env: { ...process.env, CI: '1', FORCE_COLOR: '0', ...extraEnv },
       signal,
       timeout: timeoutMs
     })

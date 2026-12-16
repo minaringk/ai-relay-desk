@@ -104,7 +104,7 @@ export const tasks = {
   get: (id: string) => call<{ task: TaskWithRun; items: TimelineItem[]; usage: UsageRow[]; cost: number; queue: string[] } | undefined>('tasks:get', id),
   validate: (config: TaskConfig, workdir?: string) => call<{ errors: string[]; warnings: string[] }>('tasks:validate', config, workdir),
   /** isolate: 작업 폴더가 git 저장소면 작업 전용 워크트리(새 브랜치)를 만들어 그 안에서 실행 */
-  create: (input: { title?: string; goal: string; workdir?: string; config: TaskConfig; isolate?: boolean }) => call<Task>('tasks:create', input),
+  create: (input: { title?: string; goal: string; workdir?: string; config: TaskConfig; isolate?: boolean; folders?: { role: 'harness' | 'repo'; path: string; name?: string }[] }) => call<Task>('tasks:create', input),
   repoInfo: (dir: string) => call<{ root: string; branch: string; head?: string; dirty: number; isWorktree: boolean } | undefined>('tasks:repoInfo', dir),
   changes: (id: string) => call<TaskChanges>('tasks:changes', id),
   fileDiff: (id: string, file: string) => call<string>('tasks:fileDiff', id, file),

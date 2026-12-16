@@ -39,11 +39,14 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
     setPanel('files')
   }
   const [changeCount, setChangeCount] = useState(0)
+  /** 변경 사항·파일 패널이 보는 폴더 (0 = 주 폴더, 1.. = 추가 폴더) */
+  const [fi, setFi] = useState(0)
   const [ledgerW, setLedgerW, resetLedgerW] = useStoredSize('ledger', 340, 220, 900)
   const [composerH, setComposerH, resetComposerH] = useStoredSize('composer', 76, 44, 560)
   const endRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const reloading = useRef(false)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   const load = useCallback(async () => {
     const r = await tasks.get(taskId)
@@ -63,6 +66,7 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
     setChangeCount(0)
     setFileTabs([])
     setActiveFile(undefined)
+    setFi(0)
     void load()
   }, [load])
 
@@ -112,6 +116,13 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
 
   if (!task) return <div className="pad muted">불러오는 중…</div>
   const running = task.status === 'running'
+  // 추가 폴더를 보고 있으면 패널에는 그 폴더를 작업 폴더처럼 넘긴다 (id는 "작업id#번호")
+  const vf = fi > 0 ? task.folders?.[fi - 1] : undefined
+  // 다음 지시 추천: 마지막 답에 붙은 NEXT 줄 (그 뒤로 사람이 아직 아무것도 안 보냈을 때만)
+  const lastIdx = items.length - 1 - [...items].reverse().findIndex((i) => i.kind === 'assistant' || i.kind === 'user')
+  const lastItem = lastIdx < items.length ? items[lastIdx] : undefined
+  const suggestions = !running && lastItem?.kind === 'assistant' && Array.isArray(lastItem.meta?.suggestions) ? (lastItem.meta!.suggestions as string[]) : []
+  const viewTask = vf ? { ...task, id: `${task.id}#${fi}`, workdir: vf.path, worktree: vf.worktree } : task
   const roles = (Object.keys(task.config.roles) as RoleName[]).filter((r) => task.config.roles[r]?.chain.length)
   const canHandoff = roles.some((r) => (task.config.roles[r]?.chain.length ?? 0) > (task.active[r] ?? 0) + 1)
 
@@ -329,11 +340,34 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
               ))}
             </div>
           )}
+          {!task.orch && suggestions.length > 0 && !input.trim() && (
+            <div className="suggest">
+              {suggestions.map((sg) => (
+                <button
+                  key={sg}
+                  title="눌러서 입력창에 넣기 (고쳐서 보내도 됨)"
+                  onClick={() => {
+                    setInput(sg)
+                    requestAnimationFrame(() => {
+                      const el = inputRef.current
+                      if (el) {
+                        el.focus()
+                        el.setSelectionRange(sg.length, sg.length)
+                      }
+                    })
+                  }}
+                >
+                  {sg}
+                </button>
+              ))}
+            </div>
+          )}
           {!task.orch && <div className="composer" onDrop={att.onDrop} onDragOver={(e) => e.preventDefault()}>
             <Resizer axis="y" edge="top" invert value={composerH} onChange={setComposerH} onReset={resetComposerH} />
             <div className="composer-main">
               <PendingAttachments a={att} />
               <textarea
+                ref={inputRef}
                 style={{ height: composerH }}
                 placeholder={running ? '실행 중 — Enter: 미리 보내기(지금 차례가 끝나면) · ⌘Enter: 즉시 보내기(지금 차례를 멈추고) · Shift+Enter 줄바꿈' : '다음 지시 (Enter 전송 · Shift+Enter 줄바꿈 · 파일·사진은 📎·붙여 넣기·끌어다 놓기)'}
                 value={input}
@@ -403,9 +437,29 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
               </div>
             )}
           </header>
+          {panel !== 'ledger' && !!task.folders?.length && (
+            <div className="folder-tabs">
+              {[{ name: task.folders[0].role === 'harness' ? '에이전트' : '주 폴더', role: 'main' as const }, ...task.folders].map((f, i) => (
+                <button
+                  key={i}
+                  className={fi === i ? 'on' : ''}
+                  title={i === 0 ? task.workdir : task.folders![i - 1].path}
+                  onClick={() => {
+                    setFi(i)
+                    setFileTabs([])
+                    setActiveFile(undefined)
+                  }}
+                >
+                  {f.role === 'harness' ? '🔒 ' : ''}
+                  {f.name}
+                </button>
+              ))}
+            </div>
+          )}
           {panel === 'files' && task.workdir ? (
             <FilesPanel
-              task={task}
+              key={fi}
+              task={viewTask}
               tabs={fileTabs}
               active={activeFile}
               onChange={(t, a) => {
@@ -415,7 +469,8 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
             />
           ) : panel === 'changes' && task.workdir ? (
             <ChangesPanel
-              task={task}
+              key={fi}
+              task={viewTask}
               providers={providers}
               onCount={setChangeCount}
               onOpenFile={(f) => openFiles([f], f)}
@@ -425,6 +480,11 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
             <div className="ledger-body">
               <MemoBox task={task} />
               {task.workdir && <div className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }}><Folder className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {task.workdir}</div>}
+              {task.folders?.map((f) => (
+                <div key={f.path} className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }} title={f.role === 'harness' ? '하네스: 모델은 읽기만 (바뀌면 되돌림), 검증 명령은 여기서 실행' : '함께 작업하는 폴더'}>
+                  {f.role === 'harness' ? '🔒 하네스' : '＋ 폴더'} · {f.path}
+                </div>
+              ))}
               <Markdown text={task.ledger} />
             </div>
           ) : (

@@ -12,7 +12,7 @@ export interface Harness {
   events: EngineEvent[]
   settings: Settings
   providers: Map<string, Provider>
-  commands: { command: string; cwd: string }[]
+  commands: { command: string; cwd: string; env?: Record<string, string> }[]
   approvals: { command: string; cwd: string }[]
   sleeps: number[]
 }
@@ -24,6 +24,7 @@ export function makeHarness(
     runCommand?: EngineDeps['runCommand']
     approve?: boolean | (() => boolean)
     diffStat?: string
+    folderGuard?: EngineDeps['folderGuard']
   } = {}
 ): Harness {
   const store = new MemoryStore()
@@ -44,10 +45,11 @@ export function makeHarness(
       approvals.push(r)
       return typeof opts.approve === 'function' ? opts.approve() : (opts.approve ?? true)
     },
-    runCommand: async (command, cwd, signal) => {
-      commands.push({ command, cwd })
-      return opts.runCommand ? opts.runCommand(command, cwd, signal) : { code: 0, output: 'ok' }
+    runCommand: async (command, cwd, signal, env) => {
+      commands.push({ command, cwd, env })
+      return opts.runCommand ? opts.runCommand(command, cwd, signal, env) : { code: 0, output: 'ok' }
     },
+    folderGuard: opts.folderGuard,
     gitDiffStat: async () => opts.diffStat ?? '',
     sleep: async (ms) => {
       sleeps.push(ms)

@@ -110,7 +110,7 @@ describe('codex exec 어댑터', () => {
     const { p, seen } = setup('cli-codex', [{ type: 'turn.failed', error: { message: "You've hit your usage limit. Upgrade to Pro" } }], { FAKE_CODE: '1' }, ['--profile', 'x'])
     const r = await p.run(req(dir), () => {}, new AbortController().signal)
     expect(r.error?.kind).toBe('quota')
-    expect(seen().args.slice(-2)).toEqual(['--profile', 'x'])
+    expect(seen().args.slice(-3)).toEqual(['--profile', 'x', '-'])
   })
 })
 

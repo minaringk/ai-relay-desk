@@ -1,4 +1,5 @@
 // 엔진을 Electron에 연결: SQLite 저장소, 이벤트 브로드캐스트, 명령 승인 대화상자, 셸 실행
+import { checkFolder, snapshotFolder, type FolderSnapshot } from '../core/node/folderGuard'
 import { BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { Engine, type EngineEvent } from '../core/engine'
@@ -53,7 +54,8 @@ export class EngineHost {
         if (e.type === 'task') this.onTaskChange?.()
       },
       approveCommand: (r) => this.askApproval(r),
-      runCommand: (cmd, cwd, signal) => runInWorkdir(cmd, cwd, cwd, signal),
+      runCommand: (cmd, cwd, signal, env) => runInWorkdir(cmd, cwd, cwd, signal, undefined, env),
+      folderGuard: { snapshot: (dir) => snapshotFolder(dir), check: (snap) => checkFolder(snap as FolderSnapshot) },
       gitDiffStat: (cwd, base) => diffStatSince(cwd, base),
       quotaGroupOf: (ref) => s.quotaGroupOf(ref),
       attachmentDirs: (taskId) => s.attachments.dirsFor(taskId)

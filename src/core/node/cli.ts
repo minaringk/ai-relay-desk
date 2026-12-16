@@ -107,16 +107,19 @@ export function copilotAllowRule(entry: string): string {
 }
 
 /** 작업 폴더 밖에서 읽기를 허락할 폴더 (첨부 파일 등) → CLI별 인자. codex는 샌드박스에서도 읽기는 되므로 생략 */
-export function extraDirArgs(type: CliType, dirs: string[] | undefined): string[] {
-  const list = (dirs ?? []).filter(Boolean)
-  if (!list.length) return []
+export function extraDirArgs(type: CliType, dirs: string[] | undefined, writeDirs: string[] = []): string[] {
+  const all = [...new Set([...(dirs ?? []), ...writeDirs].filter(Boolean))]
+  if (!all.length) return []
   switch (type) {
     case 'cli-claude':
     case 'cli-copilot':
     case 'cli-cursor':
-      return list.flatMap((d) => ['--add-dir', d])
+      return all.flatMap((d) => ['--add-dir', d])
     case 'cli-gemini':
-      return list.flatMap((d) => ['--include-directories', d])
+      return all.flatMap((d) => ['--include-directories', d])
+    case 'cli-codex':
+      // codex는 샌드박스에서도 어디든 읽을 수 있음 → 쓰기가 필요한 폴더만 추가
+      return [...new Set(writeDirs.filter(Boolean))].flatMap((d) => ['--add-dir', d])
     default:
       return []
   }
@@ -483,7 +486,7 @@ export class CliProvider implements Provider {
       }
     }
     try {
-      return await this.spawnRun(req, onEvent, signal, [...(session?.args ?? []), ...extraDirArgs(this.opts.type, req.extraDirs)], session?.env ?? {})
+      return await this.spawnRun(req, onEvent, signal, [...(session?.args ?? []), ...extraDirArgs(this.opts.type, req.extraDirs, req.writeDirs)], session?.env ?? {})
     } finally {
       session?.close()
     }
@@ -495,14 +498,13 @@ export class CliProvider implements Provider {
     const cwd = req.cwd || scratchDir()
     const model = req.model && req.model !== 'default' ? req.model : undefined
     const promptText = spec.prompt(req, spec.systemInArgs)
-    const args = [
-      ...spec.args(model, hasWorkdir, cwd, spec.systemInArgs ? req.system : undefined, spec.promptInArgs ? promptText : undefined, {
-        policy: hasWorkdir ? (this.opts.commands ?? 'off') : 'off',
-        allow: this.opts.commandAllow ?? []
-      }),
-      ...moreArgs,
-      ...(this.opts.extraArgs ?? [])
-    ]
+    const base = spec.args(model, hasWorkdir, cwd, spec.systemInArgs ? req.system : undefined, spec.promptInArgs ? promptText : undefined, {
+      policy: hasWorkdir ? (this.opts.commands ?? 'off') : 'off',
+      allow: this.opts.commandAllow ?? []
+    })
+    // 끝의 "-"(stdin 프롬프트 표시)는 맨 뒤에 둔다
+    const tail = base[base.length - 1] === '-' ? base.splice(-1) : []
+    const args = [...base, ...moreArgs, ...(this.opts.extraArgs ?? []), ...tail]
     const st: ParseState = { text: '', usage: { input: 0, output: 0 }, stopReason: '', streamed: false }
 
     return new Promise((resolve) => {

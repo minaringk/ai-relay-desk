@@ -1,5 +1,6 @@
 // 세션·워크트리 탐색기 호스트: 소스 수집/감시, 뷰어, 원래 도구에서 열기, 이어받기
 // 다른 도구의 파일은 읽기만 한다. 실행하는 외부 명령도 조회(list/read/status)와 "열기"뿐이다.
+import { splitTaskRef, taskFolderAt } from '../core/folders'
 import { BrowserWindow, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
@@ -341,8 +342,9 @@ export class ExplorerHost {
 
   /** 작업 폴더(워크트리) 열기: Finder / 에디터 / 터미널 */
   async openTaskFolder(taskId: string, how: 'finder' | 'editor' | 'terminal'): Promise<string> {
-    const t = this.engine.store.getTask(taskId)
-    const p = t?.worktree && !t.worktree.removedAt ? t.workdir ?? t.worktree.path : t?.workdir
+    const ref = splitTaskRef(taskId)
+    const t = this.engine.store.getTask(ref.id)
+    const p = t ? taskFolderAt(t, ref.fi).workdir : undefined
     if (!p || !isDir(p)) throw new Error('작업 폴더가 없습니다.')
     if (how === 'finder') {
       const err = await shell.openPath(p)

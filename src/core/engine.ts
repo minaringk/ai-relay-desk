@@ -93,6 +93,8 @@ interface RunState {
   /** 현재 진행 중인 호출의 역할 */
   callRoleName?: RoleName
   manualHandoff?: RoleName
+  /** 사람이 고른 넘길 모델 (체인 위치). 없으면 다음 모델 */
+  manualTarget?: number
   /** 컨텍스트 초과 시 줄어드는 최근 메시지 수 */
   recentN: number
 }
@@ -432,11 +434,21 @@ export class Engine {
     rs.callAbort?.abort()
   }
 
-  /** 사용자 수동 "다른 AI로 넘기기". 실행 중이면 현재 호출을 끊고 다음 모델이 이어받는다. */
-  async requestHandoff(taskId: string, role: RoleName = 'worker'): Promise<void> {
+  /**
+   * 사용자 수동 인계. target이 있으면 체인의 그 모델로(이미 지나간 모델로 되돌아가기도 가능), 없으면 다음 모델로.
+   * 실행 중이면 현재 호출을 끊고 그 모델이 이어받는다.
+   */
+  async requestHandoff(taskId: string, role: RoleName = 'worker', target?: number): Promise<void> {
+    const task = this.mustTask(taskId)
+    const chain = chainFor(task.config, role)
+    if (target !== undefined) {
+      if (!Number.isInteger(target) || target < 0 || target >= chain.length) throw new Error('체인에 없는 모델입니다.')
+      if (target === (task.active[role] ?? 0)) return
+    }
     const rs = this.runs.get(taskId)
     if (rs) {
       rs.manualHandoff = role
+      rs.manualTarget = target
       // 해당 역할이 지금 호출 중이면 끊고 즉시 인계, 아니면 그 역할의 다음 호출 직전에 인계
       if (rs.callRoleName === role) rs.callAbort?.abort()
       return
@@ -444,7 +456,7 @@ export class Engine {
     const temp: RunState = { abort: new AbortController(), recentN: this.deps.getSettings().handoffRecentMessages || 8 }
     this.runs.set(taskId, temp)
     try {
-      await this.handoff(temp, taskId, role, 'manual')
+      await this.handoff(temp, taskId, role, 'manual', target)
     } catch (e) {
       this.addItem(taskId, 'error', e instanceof Error ? e.message : String(e))
     } finally {
@@ -565,7 +577,9 @@ export class Engine {
 
       if (rs.manualHandoff === role) {
         rs.manualHandoff = undefined
-        await this.handoff(rs, taskId, role, 'manual')
+        const target = rs.manualTarget
+        rs.manualTarget = undefined
+        await this.handoff(rs, taskId, role, 'manual', target)
         continue
       }
       this.checkTaskBudget(task)
@@ -611,7 +625,9 @@ export class Engine {
       }
       if (rs.manualHandoff === role) {
         rs.manualHandoff = undefined
-        await this.handoff(rs, taskId, role, 'manual')
+        const target = rs.manualTarget
+        rs.manualTarget = undefined
+        await this.handoff(rs, taskId, role, 'manual', target)
         continue
       }
       const action = this.handleCallError(rs, r.error!)
@@ -643,12 +659,13 @@ export class Engine {
   }
 
   /** 다음 모델로 인계. 가능하면 현재 모델이 먼저 Ledger를 갱신한다. */
-  private async handoff(rs: RunState, taskId: string, role: RoleName, reason: HandoffReason): Promise<void> {
+  private async handoff(rs: RunState, taskId: string, role: RoleName, reason: HandoffReason, target?: number): Promise<void> {
     const task = this.mustTask(taskId)
     const chain = chainFor(task.config, role)
     const idx = task.active[role] ?? 0
     const from = chain[idx]
-    const { next, skipped } = nextChainIndex(chain, idx, reason, this.deps.getSettings().skipSameProviderOnQuota, this.deps.quotaGroupOf)
+    const { next, skipped } =
+      target !== undefined && target >= 0 && target < chain.length ? { next: target, skipped: [] as string[] } : nextChainIndex(chain, idx, reason, this.deps.getSettings().skipSameProviderOnQuota, this.deps.quotaGroupOf)
     const to = chain[next]
     const skipNote = skipped.length ? ` (같은 프로바이더라 건너뜀: ${skipped.join(', ')})` : ''
     if (!to) {
@@ -657,14 +674,15 @@ export class Engine {
     }
     // 쿼터 소진·레이트 리밋이면 현재 모델은 호출 불가 → 다음 모델이 요약부터
     let refreshed = false
-    if (reason === 'manual' || reason === 'budget' || reason === 'context_overflow') {
+    // (체인을 다 쓴 뒤 되돌아가는 경우처럼) 넘겨주는 모델이 없으면 정리 없이 새 모델이 요약부터
+    if (from && (reason === 'manual' || reason === 'budget' || reason === 'context_overflow')) {
       const r = await this.invoke(rs, taskId, role, from, LEDGER_REFRESH_INSTRUCTION, {
         ledgerRefresh: true,
         recentN: reason === 'context_overflow' ? 2 : undefined
       })
       refreshed = r.ok
     }
-    const pending: PendingHandoff = { from, to, reason, needsSummary: !refreshed }
+    const pending: PendingHandoff = { from: from ?? '(없음)', to, reason, needsSummary: !refreshed }
     this.setTask(taskId, {
       active: { ...this.mustTask(taskId).active, [role]: next },
       pending: { ...this.mustTask(taskId).pending, [role]: pending }
@@ -871,6 +889,27 @@ export class Engine {
     const t = this.deps.store.updateTask(id, patch)
     this.deps.emit({ type: 'task', task: t })
     return t
+  }
+
+  /**
+   * 역할의 모델 체인 고치기 (모델 추가·빼기·순서). 지금 답하는 모델은 그대로 두고 위치만 맞춘다.
+   * 실행 중이면 지금 모델 앞쪽은 건드릴 수 없다 (진행 중인 호출과 어긋나지 않게).
+   */
+  setChain(taskId: string, role: RoleName, chain: string[]): Task {
+    const t = this.mustTask(taskId)
+    const clean = chain.map((x) => String(x).trim()).filter(Boolean)
+    if (!clean.length) throw new Error('모델이 하나 이상 있어야 합니다.')
+    const cur = chainFor(t.config, role)
+    const idx = t.active[role] ?? 0
+    const activeRef = cur[idx]
+    let nextIdx = activeRef ? clean.indexOf(activeRef) : -1
+    if (activeRef && nextIdx < 0) {
+      if (this.runs.has(taskId)) throw new Error('지금 답하는 모델은 실행 중에 뺄 수 없습니다. 다른 모델로 넘긴 뒤 빼세요.')
+      nextIdx = Math.min(idx, clean.length - 1)
+    }
+    if (nextIdx < 0) nextIdx = Math.min(idx, clean.length - 1)
+    const roles = { ...t.config.roles, [role]: { ...t.config.roles[role], chain: clean } }
+    return this.patchTask(taskId, { config: { ...t.config, roles }, active: { ...t.active, [role]: nextIdx } })
   }
 
   getTask(id: string): Task | undefined {

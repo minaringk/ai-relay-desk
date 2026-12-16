@@ -288,7 +288,11 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
   })
   ipcMain.handle('tasks:unqueue', (_e, id: string, index: number) => engine.removeQueued(id, index))
   ipcMain.handle('tasks:stop', (_e, id: string) => engine.stop(id))
-  ipcMain.handle('tasks:handoff', (_e, id: string, role: RoleName = 'worker') => engine.requestHandoff(id, role))
+  ipcMain.handle('tasks:handoff', (_e, id: string, role: RoleName = 'worker', target?: number) => engine.requestHandoff(id, role, typeof target === 'number' ? target : undefined))
+  ipcMain.handle('tasks:setChain', (_e, id: string, role: RoleName, chain: string[]) => {
+    if (!['worker', 'reviewer', 'tester', 'judge'].includes(role) || !Array.isArray(chain)) throw new Error('잘못된 요청')
+    return engine.setChain(String(id), role, chain.map(String))
+  })
   ipcMain.handle('tasks:delete', (_e, id: string) => {
     // 오케스트레이션 부모면 실행 중인 하위 작업도 멈춘다 (하위 작업 기록은 남김)
     for (const s of store.getTask(id)?.orch?.subtasks ?? []) if (s.taskId && engine.isRunning(s.taskId)) engine.stop(s.taskId)

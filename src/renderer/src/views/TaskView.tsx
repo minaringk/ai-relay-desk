@@ -6,6 +6,7 @@ import { stripAnsi } from '@core/markdown'
 import { api, errMsg, tasks, type Attachment, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
 import { InlineMarkdown, Markdown } from '../components/Markdown'
 import { ChainEditor } from '../components/ChainEditor'
+import { ModelSelect } from '../components/ModelSelect'
 import { Resizer, useStoredSize } from '../components/Resizer'
 import { ChangesPanel } from '../components/ChangesPanel'
 import { OrchPanel } from '../components/OrchPanel'
@@ -23,7 +24,6 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
   const [usage, setUsage] = useState<{ rows: UsageRow[]; cost: number }>({ rows: [], cost: 0 })
   const [input, setInput] = useState('')
   const [editLedger, setEditLedger] = useState<string | null>(null)
-  const [handoffRole, setHandoffRole] = useState<RoleName>('worker')
   const [queue, setQueue] = useState<string[]>([])
   const att = useAttachments(taskId)
   const [panel, setPanel] = useState<'ledger' | 'changes' | 'files'>('ledger')
@@ -39,11 +39,14 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
     setPanel('files')
   }
   const [changeCount, setChangeCount] = useState(0)
+  /** 변경 사항·파일 패널이 보는 폴더 (0 = 주 폴더, 1.. = 추가 폴더) */
+  const [fi, setFi] = useState(0)
   const [ledgerW, setLedgerW, resetLedgerW] = useStoredSize('ledger', 340, 220, 900)
   const [composerH, setComposerH, resetComposerH] = useStoredSize('composer', 76, 44, 560)
   const endRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const reloading = useRef(false)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   const load = useCallback(async () => {
     const r = await tasks.get(taskId)
@@ -63,6 +66,7 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
     setChangeCount(0)
     setFileTabs([])
     setActiveFile(undefined)
+    setFi(0)
     void load()
   }, [load])
 
@@ -112,8 +116,14 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
 
   if (!task) return <div className="pad muted">불러오는 중…</div>
   const running = task.status === 'running'
+  // 추가 폴더를 보고 있으면 패널에는 그 폴더를 작업 폴더처럼 넘긴다 (id는 "작업id#번호")
+  const vf = fi > 0 ? task.folders?.[fi - 1] : undefined
+  // 다음 지시 추천: 마지막 답에 붙은 NEXT 줄 (그 뒤로 사람이 아직 아무것도 안 보냈을 때만)
+  const lastIdx = items.length - 1 - [...items].reverse().findIndex((i) => i.kind === 'assistant' || i.kind === 'user')
+  const lastItem = lastIdx < items.length ? items[lastIdx] : undefined
+  const suggestions = !running && lastItem?.kind === 'assistant' && Array.isArray(lastItem.meta?.suggestions) ? (lastItem.meta!.suggestions as string[]) : []
+  const viewTask = vf ? { ...task, id: `${task.id}#${fi}`, workdir: vf.path, worktree: vf.worktree } : task
   const roles = (Object.keys(task.config.roles) as RoleName[]).filter((r) => task.config.roles[r]?.chain.length)
-  const canHandoff = roles.some((r) => (task.config.roles[r]?.chain.length ?? 0) > (task.active[r] ?? 0) + 1)
 
   // 실행 중이어도 보낼 수 있다: 대기열에 들어갔다가 지금 차례가 끝나면 순서대로 이어서 보내진다
   // 미리 보내기(실행 중이면 대기열) / 즉시 보내기(지금 차례를 멈추고 바로)
@@ -168,18 +178,6 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
           {fmtTokens(usage.rows.reduce((s, u) => s + u.input + u.output, 0))} 토큰 · ${usage.cost.toFixed(4)}
         </span>
         <div style={{ flex: 1 }} />
-        {roles.length > 1 && (
-          <select value={handoffRole} onChange={(e) => setHandoffRole(e.target.value as RoleName)}>
-            {roles.map((r) => (
-              <option key={r} value={r}>
-                {ROLE_LABEL[r]}
-              </option>
-            ))}
-          </select>
-        )}
-        <button className="btn" disabled={!canHandoff} title="현재 모델의 Ledger를 정리한 뒤 폴백 체인의 다음 모델로 넘깁니다" onClick={() => tasks.handoff(taskId, handoffRole)}>
-          ⇄ 다른 AI로 넘기기
-        </button>
         {running && (
           <button className="btn danger" onClick={() => tasks.stop(taskId)}>
             중지
@@ -246,24 +244,7 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
         {flowErr && <div className="errors small" style={{ flexBasis: '100%' }}>{flowErr}</div>}
         <div style={{ flexBasis: '100%' }} />
         {roles.map((r) => (
-          <div className="chain-strip" key={r}>
-            <span className="role-tag">{ROLE_LABEL[r]}</span>
-            {task.config.roles[r]!.chain.map((ref, i) => {
-              const idx = task.active[r] ?? 0
-              const c = modelColor(ref, providers)
-              return (
-                <span
-                  key={i}
-                  className={`chip ${i === idx ? 'active' : ''} ${i < idx ? 'spent' : ''} ${i > idx ? 'standby' : ''}`}
-                  style={i === idx ? { background: c } : { borderColor: c }}
-                  title={i === idx ? '지금 답하는 모델' : i < idx ? '이미 넘겨준 모델' : '지금 모델이 한도·오류로 막히거나 인계를 누르면 이어받습니다'}
-                >
-                  {i > idx && <span className="tag">폴백{task.config.roles[r]!.chain.length - idx > 2 ? ` ${i - idx}` : ''}</span>}
-                  {modelLabel(ref)}
-                </span>
-              )
-            })}
-          </div>
+          <ChainStrip key={r} task={task} role={r} providers={providers} running={running} />
         ))}
         {task.config.flow === 'panel' && (
           <div className="chain-strip">
@@ -329,11 +310,34 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
               ))}
             </div>
           )}
+          {!task.orch && suggestions.length > 0 && !input.trim() && (
+            <div className="suggest">
+              {suggestions.map((sg) => (
+                <button
+                  key={sg}
+                  title="눌러서 입력창에 넣기 (고쳐서 보내도 됨)"
+                  onClick={() => {
+                    setInput(sg)
+                    requestAnimationFrame(() => {
+                      const el = inputRef.current
+                      if (el) {
+                        el.focus()
+                        el.setSelectionRange(sg.length, sg.length)
+                      }
+                    })
+                  }}
+                >
+                  {sg}
+                </button>
+              ))}
+            </div>
+          )}
           {!task.orch && <div className="composer" onDrop={att.onDrop} onDragOver={(e) => e.preventDefault()}>
             <Resizer axis="y" edge="top" invert value={composerH} onChange={setComposerH} onReset={resetComposerH} />
             <div className="composer-main">
               <PendingAttachments a={att} />
               <textarea
+                ref={inputRef}
                 style={{ height: composerH }}
                 placeholder={running ? '실행 중 — Enter: 미리 보내기(지금 차례가 끝나면) · ⌘Enter: 즉시 보내기(지금 차례를 멈추고) · Shift+Enter 줄바꿈' : '다음 지시 (Enter 전송 · Shift+Enter 줄바꿈 · 파일·사진은 📎·붙여 넣기·끌어다 놓기)'}
                 value={input}
@@ -403,9 +407,29 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
               </div>
             )}
           </header>
+          {panel !== 'ledger' && !!task.folders?.length && (
+            <div className="folder-tabs">
+              {[{ name: task.folders[0].role === 'harness' ? '에이전트' : '주 폴더', role: 'main' as const }, ...task.folders].map((f, i) => (
+                <button
+                  key={i}
+                  className={fi === i ? 'on' : ''}
+                  title={i === 0 ? task.workdir : task.folders![i - 1].path}
+                  onClick={() => {
+                    setFi(i)
+                    setFileTabs([])
+                    setActiveFile(undefined)
+                  }}
+                >
+                  {f.role === 'harness' ? '🔒 ' : ''}
+                  {f.name}
+                </button>
+              ))}
+            </div>
+          )}
           {panel === 'files' && task.workdir ? (
             <FilesPanel
-              task={task}
+              key={fi}
+              task={viewTask}
               tabs={fileTabs}
               active={activeFile}
               onChange={(t, a) => {
@@ -415,7 +439,8 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
             />
           ) : panel === 'changes' && task.workdir ? (
             <ChangesPanel
-              task={task}
+              key={fi}
+              task={viewTask}
               providers={providers}
               onCount={setChangeCount}
               onOpenFile={(f) => openFiles([f], f)}
@@ -425,6 +450,11 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
             <div className="ledger-body">
               <MemoBox task={task} />
               {task.workdir && <div className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }}><Folder className="ico" style={{ width: 12, height: 12, verticalAlign: '-2px' }} /> {task.workdir}</div>}
+              {task.folders?.map((f) => (
+                <div key={f.path} className="muted small mono" style={{ marginBottom: 8, wordBreak: 'break-all' }} title={f.role === 'harness' ? '하네스: 모델은 읽기만 (바뀌면 되돌림), 검증 명령은 여기서 실행' : '함께 작업하는 폴더'}>
+                  {f.role === 'harness' ? '🔒 하네스' : '＋ 폴더'} · {f.path}
+                </div>
+              ))}
               <Markdown text={task.ledger} />
             </div>
           ) : (
@@ -515,6 +545,114 @@ function TimelineEntry({ item, providers }: { item: TimelineItem; providers: Pro
       )
     }
   }
+}
+
+/**
+ * 역할의 모델 체인: 칩을 눌러 그 모델로 넘기기(지나간 모델로 되돌아가기도), 빼기, +로 모델 추가.
+ * 넘길 때는 지금 모델이 Ledger를 정리하고 고른 모델이 인계 정보와 함께 이어받는다.
+ */
+function ChainStrip({ task, role, providers, running }: { task: TaskWithRun; role: RoleName; providers: ProviderStatus[]; running: boolean }) {
+  const chain = task.config.roles[role]?.chain ?? []
+  const idx = task.active[role] ?? 0
+  const [open, setOpen] = useState<number | 'add' | null>(null)
+  const [pick, setPick] = useState('')
+  const [err, setErr] = useState('')
+  const box = useRef<HTMLDivElement>(null)
+  // 바깥을 누르면 닫기
+  useEffect(() => {
+    if (open === null) return
+    const h = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(null)
+    }
+    document.addEventListener('mousedown', h)
+    return () => document.removeEventListener('mousedown', h)
+  }, [open])
+  const act = async (f: () => Promise<unknown>) => {
+    setErr('')
+    try {
+      await f()
+      setOpen(null)
+      setPick('')
+    } catch (e) {
+      setErr(errMsg(e))
+    }
+  }
+  return (
+    <div className="chain-strip" ref={box}>
+      <span className="role-tag">{ROLE_LABEL[role]}</span>
+      {chain.map((ref, i) => {
+        const c = modelColor(ref, providers)
+        const state = i === idx ? 'active' : i < idx ? 'spent' : 'standby'
+        return (
+          <span key={i} className="chip-wrap">
+            <button
+              className={`chip ${state} ${open === i ? 'open' : ''}`}
+              style={i === idx ? { background: c } : { borderColor: c }}
+              title={i === idx ? '지금 답하는 모델 · 눌러서 고치기' : '눌러서 이 모델로 넘기기'}
+              onClick={() => setOpen(open === i ? null : i)}
+            >
+              {i > idx && <span className="tag">폴백{chain.length - idx > 2 ? ` ${i - idx}` : ''}</span>}
+              {modelLabel(ref)}
+            </button>
+            {open === i && (
+              <div className="chip-menu">
+                <div className="chip-menu-title">{modelLabel(ref)}</div>
+                {i !== idx ? (
+                  <button className="menu-item" onClick={() => act(() => tasks.handoff(task.id, role, i))}>
+                    ⇄ 이 모델로 넘기기
+                    <span className="muted small">{running ? '지금 답을 멈추고 ' : ''}지금 모델이 Ledger를 정리한 뒤 이어받음{i < idx ? ' (이미 넘겨준 모델로 되돌아감)' : ''}</span>
+                  </button>
+                ) : (
+                  <div className="muted small" style={{ padding: '4px 8px' }}>
+                    지금 답하는 모델입니다. 다른 칩을 눌러 넘기거나 + 로 모델을 추가하세요.
+                  </div>
+                )}
+                {chain.length > 1 && (
+                  <button className="menu-item" disabled={i === idx && running} onClick={() => act(() => tasks.setChain(task.id, role, chain.filter((_, j) => j !== i)))}>
+                    ✕ 체인에서 빼기
+                  </button>
+                )}
+                {err && <div className="errors small">{err}</div>}
+              </div>
+            )}
+          </span>
+        )
+      })}
+      <span className="chip-wrap">
+        <button className={`chip add ${open === 'add' ? 'open' : ''}`} title="모델 추가" onClick={() => setOpen(open === 'add' ? null : 'add')}>
+          +
+        </button>
+        {open === 'add' && (
+          <div className="chip-menu wide">
+            <div className="chip-menu-title">모델 추가</div>
+            <ModelSelect providers={providers} value={pick} onChange={setPick} />
+            <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+              <button className="btn small ghost" onClick={() => setOpen(null)}>
+                취소
+              </button>
+              <button className="btn small" disabled={!pick} onClick={() => act(() => tasks.setChain(task.id, role, [...chain, pick]))}>
+                폴백으로 추가
+              </button>
+              <button
+                className="btn small primary"
+                disabled={!pick}
+                onClick={() =>
+                  act(async () => {
+                    const t = await tasks.setChain(task.id, role, [...chain, pick])
+                    const n = t.config.roles[role]!.chain.length - 1
+                    if ((t.active[role] ?? 0) !== n) await tasks.handoff(task.id, role, n)
+                  })
+                }
+              >
+                추가하고 넘기기
+              </button>
+            </div>
+            {err && <div className="errors small">{err}</div>}
+          </div>
+        )}
+      </span>
+    </div>
+  )
 }
 
 /** 도구 상태 문구 → 이름·인자 ("도구 사용: Bash npm test" → Bash / npm test) */

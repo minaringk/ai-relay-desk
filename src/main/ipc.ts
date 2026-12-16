@@ -1,3 +1,4 @@
+import { patchFolderWorktree, splitTaskRef, taskFolderAt } from '../core/folders'
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { commitAll, createTaskWorktree, fileDiff, listChanges, listRefs, mergeIntoTarget, pushBranch, removeTaskWorktree, repoInfo, sourceStatus } from '../core/node/worktree'
@@ -173,18 +174,22 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
   ipcMain.handle('tasks:create', (_e, input: NewTaskInput) => createTaskFrom(s, host, input))
   ipcMain.handle('tasks:repoInfo', (_e, dir: string) => repoInfo(String(dir ?? '')))
   /** 변경 사항: 워크트리면 만든 시점 대비, 아니면 작업 폴더 저장소의 HEAD 대비 */
-  const diffTarget = async (id: string) => {
+  const diffTarget = async (ref: string) => {
+    const { id, fi } = splitTaskRef(ref)
     const t = store.getTask(id)
     if (!t) throw new Error('작업이 없습니다.')
-    if (t.worktree && !t.worktree.removedAt) return { dir: t.worktree.path, base: t.worktree.baseCommit, task: t }
-    const repo = t.workdir ? await repoInfo(t.workdir) : undefined
-    return repo ? { dir: repo.root, base: 'HEAD', task: t } : { task: t }
+    const f = taskFolderAt(t, fi)
+    if (f.worktree && !f.worktree.removedAt) return { dir: f.worktree.path, base: f.worktree.baseCommit, task: t, worktree: f.worktree }
+    const repo = f.workdir ? await repoInfo(f.workdir) : undefined
+    return repo ? { dir: repo.root, base: 'HEAD', task: t, worktree: f.worktree } : { task: t, worktree: f.worktree }
   }
   /** 파일 보기·편집: 워크트리(또는 작업 폴더) 안에서만 */
-  const fileRoot = (id: string) => {
-    const t = store.getTask(String(id))
+  const fileRoot = (ref: string) => {
+    const { id, fi } = splitTaskRef(ref)
+    const t = store.getTask(id)
     if (!t) throw new Error('작업이 없습니다.')
-    const dir = t.worktree && !t.worktree.removedAt ? t.worktree.path : t.workdir
+    const f = taskFolderAt(t, fi)
+    const dir = f.worktree && !f.worktree.removedAt ? f.worktree.path : f.workdir
     if (!dir) throw new Error('작업 폴더가 없습니다.')
     return { t, dir }
   }
@@ -206,7 +211,7 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
   ipcMain.handle('tasks:changes', async (_e, id: string) => {
     const d = await diffTarget(String(id))
     if (!d.dir) return { git: false, files: [] }
-    return { git: true, dir: d.dir, base: d.base, worktree: d.task.worktree, files: await listChanges(d.dir, d.base) }
+    return { git: true, dir: d.dir, base: d.base, worktree: d.worktree, files: await listChanges(d.dir, d.base) }
   })
   ipcMain.handle('tasks:fileDiff', async (_e, id: string, file: string) => {
     const d = await diffTarget(String(id))
@@ -214,14 +219,17 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     return redactSecrets(await fileDiff(d.dir, String(file), d.base))
   })
   // ---------- 소스 관리 (워크트리) ----------
-  const liveWorktree = (id: string) => {
-    const t = store.getTask(String(id))
-    if (!t?.worktree || t.worktree.removedAt) throw new Error('이 작업에는 워크트리가 없습니다.')
-    return t as typeof t & { worktree: NonNullable<typeof t.worktree> }
+  const liveWorktree = (ref: string) => {
+    const { id, fi } = splitTaskRef(ref)
+    const t = store.getTask(id)
+    const wt = t ? taskFolderAt(t, fi).worktree : undefined
+    if (!t || !wt || wt.removedAt) throw new Error('이 작업(폴더)에는 워크트리가 없습니다.')
+    return Object.assign(t, { worktree: wt, fi }) as typeof t & { worktree: NonNullable<typeof t.worktree>; fi: number }
   }
-  const saveWorktree = (id: string, patch: Partial<NonNullable<ReturnType<typeof store.getTask>>['worktree']>) => {
-    const t = liveWorktree(id)
-    const nt = store.updateTask(t.id, { worktree: { ...t.worktree, ...patch } })
+  const saveWorktree = (ref: string, patch: Partial<NonNullable<ReturnType<typeof store.getTask>>['worktree']>) => {
+    const t = liveWorktree(ref)
+    const cur = store.getTask(t.id)!
+    const nt = store.updateTask(t.id, patchFolderWorktree(cur, t.fi, { ...t.worktree, ...patch }))
     broadcast('engine:event', { type: 'task', task: nt })
     return nt
   }
@@ -239,7 +247,7 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
     const t = liveWorktree(id)
     if (engine.isRunning(t.id)) throw new Error('실행 중에는 합칠 수 없습니다.')
     const r = await mergeIntoTarget(t.worktree, { squash: !!opts?.squash, message: opts?.message })
-    if (r.ok) saveWorktree(t.id, { mergedAt: Date.now(), mergedHead: r.head, mergedBranchHead: r.branchHead })
+    if (r.ok) saveWorktree(id, { mergedAt: Date.now(), mergedHead: r.head, mergedBranchHead: r.branchHead })
     return r
   })
   ipcMain.handle('tasks:pushPr', async (_e, id: string, opts: { title: string; body?: string; draft?: boolean }) => {
@@ -258,17 +266,14 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
       execFile(gh, args, { cwd: t.worktree.path, timeout: 120_000, env: process.env }, (e, so, se) => (e ? rej(new Error(`PR 만들기 실패: ${String(se || e.message).trim().slice(-400)}`)) : res(String(so))))
     )
     const url = out.match(/https:\/\/\S+/)?.[0]
-    if (url) saveWorktree(t.id, { prUrl: url })
+    if (url) saveWorktree(id, { prUrl: url })
     return url ?? out.trim()
   })
   ipcMain.handle('tasks:removeWorktree', async (_e, id: string, deleteBranch: boolean) => {
-    const t = store.getTask(String(id))
-    if (!t?.worktree || t.worktree.removedAt) throw new Error('이 작업에는 워크트리가 없습니다.')
+    const t = liveWorktree(String(id))
     if (engine.isRunning(t.id)) throw new Error('실행 중에는 워크트리를 지울 수 없습니다. 먼저 중지하세요.')
     await removeTaskWorktree(t.worktree, !!deleteBranch)
-    const nt = store.updateTask(t.id, { worktree: { ...t.worktree, removedAt: Date.now() } })
-    broadcast('engine:event', { type: 'task', task: nt })
-    return nt
+    return saveWorktree(String(id), { removedAt: Date.now() })
   })
   // 실행 중이면 대기열에 넣고, 아니면 바로 보낸다 (text 없으면 대기열만 이어서 보냄)
   ipcMain.handle('tasks:send', (_e, id: string, text?: string, attachments?: Attachment[]) => {
@@ -283,7 +288,11 @@ export function registerTaskIpc(s: Services, host: EngineHost): void {
   })
   ipcMain.handle('tasks:unqueue', (_e, id: string, index: number) => engine.removeQueued(id, index))
   ipcMain.handle('tasks:stop', (_e, id: string) => engine.stop(id))
-  ipcMain.handle('tasks:handoff', (_e, id: string, role: RoleName = 'worker') => engine.requestHandoff(id, role))
+  ipcMain.handle('tasks:handoff', (_e, id: string, role: RoleName = 'worker', target?: number) => engine.requestHandoff(id, role, typeof target === 'number' ? target : undefined))
+  ipcMain.handle('tasks:setChain', (_e, id: string, role: RoleName, chain: string[]) => {
+    if (!['worker', 'reviewer', 'tester', 'judge'].includes(role) || !Array.isArray(chain)) throw new Error('잘못된 요청')
+    return engine.setChain(String(id), role, chain.map(String))
+  })
   ipcMain.handle('tasks:delete', (_e, id: string) => {
     // 오케스트레이션 부모면 실행 중인 하위 작업도 멈춘다 (하위 작업 기록은 남김)
     for (const s of store.getTask(id)?.orch?.subtasks ?? []) if (s.taskId && engine.isRunning(s.taskId)) engine.stop(s.taskId)
@@ -392,8 +401,9 @@ export function registerTermIpc(t: PtyHost, s: Services, host: EngineHost): void
   /** 에이전트 바로 띄우기: 폴더(또는 작업의 워크트리)에서 claude·codex 등을 대화형으로 */
   ipcMain.handle('term:launchAgent', (_e, o: { providerId: string; cwd?: string; taskId?: string }) => {
     const a = agentLaunch(s, String(o?.providerId))
-    const task = o?.taskId ? host.store.getTask(String(o.taskId)) : undefined
-    const cwd = task ? task.workdir : o?.cwd
+    const ref = o?.taskId ? splitTaskRef(String(o.taskId)) : undefined
+    const task = ref ? host.store.getTask(ref.id) : undefined
+    const cwd = task && ref ? taskFolderAt(task, ref.fi).workdir : o?.cwd
     return t.open({ cwd, command: a.command, env: a.env, title: `${a.label}${task ? ` · ${task.title}` : ''}`.slice(0, 60) })
   })
   /** 새 워크트리 + 에이전트: 저장소에서 작업 전용 워크트리를 만들고(작업 목록에도 추가) 그 안에서 에이전트 실행 */

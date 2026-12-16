@@ -1,7 +1,7 @@
 // 메인 프로세스 서비스 묶음: 설정, 키, 프로바이더 레지스트리
 import { Attachments } from './attachments'
 import { PermissionBroker, type PermissionAnswer, type PermissionQuestion } from '../core/node/permissionBroker'
-import { app } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { accountEnv, CLI_BINARIES, CliProvider, LOGIN_ARGS, CONFIG_DIR_ENV, splitArgs, type CliType } from '../core/node/cli'
 import { execFile } from 'node:child_process'
@@ -123,6 +123,25 @@ export class Services {
     this.cliStatus = out
     this.invalidate()
     return out
+  }
+
+  /** 모델 목록을 스스로 알려 주는 CLI(codex·agy)는 시작할 때 목록을 받아 설정에 반영 (연결 테스트를 안 눌러도) */
+  async refreshCliModels(): Promise<void> {
+    for (const cfg of this.settings.get().providers.filter((p) => p.enabled && (p.type === 'cli-codex' || p.type === 'cli-antigravity'))) {
+      if (!this.cliStatus[cfg.id]?.path) continue
+      try {
+        const models = (await this.getProvider(cfg.id)?.listModels())?.map((m) => m.id) ?? []
+        const cur = this.config(cfg.id)?.models ?? []
+        if (models.length > 1 && JSON.stringify(models) !== JSON.stringify(cur)) {
+          const st = this.settings.get()
+          this.settings.set({ ...st, providers: st.providers.map((c) => (c.id === cfg.id ? { ...c, models } : c)) })
+          this.invalidate()
+          for (const w of BrowserWindow.getAllWindows()) w.webContents.send('providers:event', { type: 'models', id: cfg.id })
+        }
+      } catch {
+        /* 목록을 못 받으면 기존 목록 유지 */
+      }
+    }
   }
 
   config(id: string): ProviderConfig | undefined {

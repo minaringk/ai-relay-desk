@@ -39,7 +39,7 @@ const bridge = (window as unknown as { api: Bridge }).api
 const call = <T,>(channel: string, ...args: unknown[]) => bridge.invoke(channel, ...args) as Promise<T>
 
 export const api = {
-  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event' | 'term:event' | 'automations:event' | 'hooks:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
+  on: <T,>(channel: 'chat:event' | 'engine:event' | 'approval:request' | 'approval:cancel' | 'explorer:event' | 'limits:event' | 'term:event' | 'automations:event' | 'hooks:event' | 'providers:event', cb: (p: T) => void) => bridge.on(channel, cb as (p: unknown) => void),
   settings: {
     get: () => call<Settings>('settings:get'),
     set: (s: Settings) => call<Settings>('settings:set', s)
@@ -104,7 +104,7 @@ export const tasks = {
   get: (id: string) => call<{ task: TaskWithRun; items: TimelineItem[]; usage: UsageRow[]; cost: number; queue: string[] } | undefined>('tasks:get', id),
   validate: (config: TaskConfig, workdir?: string) => call<{ errors: string[]; warnings: string[] }>('tasks:validate', config, workdir),
   /** isolate: 작업 폴더가 git 저장소면 작업 전용 워크트리(새 브랜치)를 만들어 그 안에서 실행 */
-  create: (input: { title?: string; goal: string; workdir?: string; config: TaskConfig; isolate?: boolean }) => call<Task>('tasks:create', input),
+  create: (input: { title?: string; goal: string; workdir?: string; config: TaskConfig; isolate?: boolean; folders?: { role: 'harness' | 'repo'; path: string; name?: string }[] }) => call<Task>('tasks:create', input),
   repoInfo: (dir: string) => call<{ root: string; branch: string; head?: string; dirty: number; isWorktree: boolean } | undefined>('tasks:repoInfo', dir),
   changes: (id: string) => call<TaskChanges>('tasks:changes', id),
   fileDiff: (id: string, file: string) => call<string>('tasks:fileDiff', id, file),
@@ -125,7 +125,8 @@ export const tasks = {
   queueNow: (id: string, index: number) => call<void>('tasks:queueNow', id, index),
   unqueue: (id: string, index: number) => call<void>('tasks:unqueue', id, index),
   stop: (id: string) => call<void>('tasks:stop', id),
-  handoff: (id: string, role?: RoleName) => call<void>('tasks:handoff', id, role),
+  handoff: (id: string, role?: RoleName, target?: number) => call<void>('tasks:handoff', id, role, target),
+  setChain: (id: string, role: RoleName, chain: string[]) => call<Task>('tasks:setChain', id, role, chain),
   remove: (id: string) => call<void>('tasks:delete', id),
   setLedger: (id: string, ledger: string) => call<void>('tasks:setLedger', id, ledger),
   rename: (id: string, title: string) => call<void>('tasks:rename', id, title),

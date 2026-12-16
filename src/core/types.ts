@@ -31,6 +31,8 @@ export interface RunRequest {
   cwd?: string
   /** 작업 폴더 밖에서 읽기를 허락할 폴더 (첨부 파일 등). CLI가 지원하면 --add-dir 등으로 */
   extraDirs?: string[]
+  /** 작업 폴더 말고도 쓰기를 허용할 폴더 (여러 폴더 작업) */
+  writeDirs?: string[]
 }
 
 /** 메시지에 붙인 파일 (앱 데이터의 attachments/ 아래에 복사해 둔 것) */
@@ -296,6 +298,8 @@ export interface Task {
   workdir?: string
   /** 작업 전용 git 워크트리 (만들었을 때만) */
   worktree?: WorktreeInfo
+  /** 추가 폴더 (하네스/에이전트 또는 여러 폴더 작업). workdir가 주 폴더(=에이전트 폴더) */
+  folders?: TaskFolder[]
   config: TaskConfig
   ledger: string
   status: TaskStatus
@@ -305,6 +309,21 @@ export interface Task {
   pending?: Partial<Record<RoleName, PendingHandoff>>
   createdAt: number
   updatedAt: number
+}
+
+/**
+ * 추가 폴더.
+ * - harness: 평가·테스트 코드. 모델은 읽기만 (호출마다 바뀐 곳을 감지해 되돌림). Tester 검증 명령은 여기서 실행
+ * - repo: 같이 고치는 다른 저장소 (쓰기 가능, 격리하면 폴더마다 워크트리)
+ */
+export interface TaskFolder {
+  role: 'harness' | 'repo'
+  /** 모델·명령이 쓰는 경로 (워크트리면 워크트리 경로) */
+  path: string
+  /** 사용자가 고른 원래 폴더 */
+  source: string
+  name: string
+  worktree?: WorktreeInfo
 }
 
 /** 모델 답의 작업 과정 한 줄: say = 도구를 쓰기 전에 한 말(혼잣말), tool = 도구·명령 사용 */

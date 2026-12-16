@@ -51,6 +51,10 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
   const [validation, setValidation] = useState<{ errors: string[]; warnings: string[] }>({ errors: [], warnings: [] })
   // 작업 폴더가 git 저장소면 작업 전용 워크트리를 만들지 (기본: 만든다)
   const [isolate, setIsolate] = useState(true)
+  // 폴더 구성: 하나 / 하네스+에이전트(하네스는 읽기 전용, 검증은 하네스에서) / 여러 폴더(같이 고침)
+  const [folderMode, setFolderMode] = useState<'single' | 'harness' | 'multi'>('single')
+  const [harnessDir, setHarnessDir] = useState('')
+  const [extraDirs, setExtraDirs] = useState<string[]>([''])
   const [repo, setRepo] = useState<Awaited<ReturnType<typeof tasks.repoInfo>>>()
   const [busy, setBusy] = useState(false)
   // 같은 폴더를 쓰는 실행 중 작업 (워크트리 없이 동시에 돌리면 서로 덮어쓸 수 있음)
@@ -132,7 +136,13 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
         onCreated(t.id)
         return
       }
-      const t = await tasks.create({ title, goal, workdir: workdir || undefined, config, isolate: !!repo && isolate })
+      const folders =
+        folderMode === 'harness' && harnessDir.trim()
+          ? [{ role: 'harness' as const, path: harnessDir.trim() }]
+          : folderMode === 'multi'
+            ? extraDirs.map((d) => d.trim()).filter(Boolean).map((path) => ({ role: 'repo' as const, path }))
+            : []
+      const t = await tasks.create({ title, goal, workdir: workdir || undefined, config, isolate: !!repo && isolate, folders })
       if (startNow) await tasks.send(t.id, goal)
       onCreated(t.id)
     } catch (e) {
@@ -280,6 +290,64 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
                 {isolate && repo.dirty > 0 && <span className="warn-text"> 원본에 커밋 안 된 변경 {repo.dirty}개는 워크트리로 따라가지 않습니다.</span>}
               </span>
             </label>
+          )}
+          {flow !== 'orchestrate' && flow !== 'panel' && workdir.trim() && (
+            <div className="folder-mode">
+              <div className="seg small">
+                {(
+                  [
+                    ['single', '폴더 하나'],
+                    ['harness', '하네스 + 에이전트'],
+                    ['multi', '여러 폴더']
+                  ] as const
+                ).map(([k, l]) => (
+                  <button key={k} className={folderMode === k ? 'on' : ''} onClick={() => setFolderMode(k)}>
+                    {l}
+                  </button>
+                ))}
+              </div>
+              {folderMode === 'harness' && (
+                <>
+                  <div className="row">
+                    <input className="mono" placeholder="하네스 폴더 — 평가·테스트 코드 (모델은 읽기만)" value={harnessDir} onChange={(e) => setHarnessDir(e.target.value)} />
+                    <button className="btn" onClick={async () => setHarnessDir((await api.pickFolder()) ?? harnessDir)}>
+                      폴더 선택…
+                    </button>
+                  </div>
+                  <p className="muted small">
+                    위 작업 폴더가 <strong>에이전트 폴더</strong>(모델이 고치는 곳)가 되고, 하네스 폴더는 모델이 읽기만 합니다. 모델 호출 중에 하네스가 바뀌면 자동으로 되돌리고 알려 줍니다(git 저장소일 때, 아니면 알리기만). Tester loop의 검증 명령은 <strong>하네스 폴더에서</strong> 실행되고, 에이전트 폴더 경로는 <span className="mono">$RELAY_AGENT_DIR</span>로 넘어갑니다 (예: <span className="mono">python eval.py --agent "$RELAY_AGENT_DIR"</span>).
+                  </p>
+                </>
+              )}
+              {folderMode === 'multi' && (
+                <>
+                  {extraDirs.map((d, i) => (
+                    <div key={i} className="row">
+                      <input className="mono" placeholder={`함께 고칠 폴더 ${i + 1} (예: backend 저장소)`} value={d} onChange={(e) => setExtraDirs(extraDirs.map((x, j) => (j === i ? e.target.value : x)))} />
+                      <button className="btn" onClick={async () => {
+                        const p = await api.pickFolder()
+                        if (p) setExtraDirs(extraDirs.map((x, j) => (j === i ? p : x)))
+                      }}>
+                        폴더 선택…
+                      </button>
+                      {extraDirs.length > 1 && (
+                        <button className="icon-btn" title="빼기" onClick={() => setExtraDirs(extraDirs.filter((_, j) => j !== i))}>
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {extraDirs.length < 4 && (
+                    <button className="link-btn small" onClick={() => setExtraDirs([...extraDirs, ''])}>
+                      + 폴더 추가
+                    </button>
+                  )}
+                  <p className="muted small">
+                    모델이 위 작업 폴더와 이 폴더들을 함께 고칩니다(Claude·Copilot·Cursor는 --add-dir, Gemini는 --include-directories, Codex는 쓰기 허용 --add-dir). 워크트리를 켜면 git 저장소마다 작업 전용 워크트리를 따로 만들고, 작업 화면의 변경 사항·파일에서 폴더별로 보고 커밋·합치기 합니다. 검증 명령에는 <span className="mono">$RELAY_DIR_1</span>, <span className="mono">$RELAY_DIR_2</span>…로 경로가 넘어갑니다.
+                  </p>
+                </>
+              )}
+            </div>
           )}
           {sameFolderRunning.length > 0 && !(repo && isolate) && (
             <div className="warnings row" style={{ gap: 6 }}>

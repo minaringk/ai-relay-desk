@@ -33,6 +33,7 @@ import {
   type TimelineItem,
   type Attachment,
   type ActivityEntry,
+  type TaskFolder,
   type TimelineKind,
   type OrchState,
   type WorktreeInfo
@@ -60,8 +61,13 @@ export interface EngineDeps {
   emit(ev: EngineEvent): void
   /** 셸 명령 실행 승인 요청 (UI 대화상자) */
   approveCommand(req: { taskId: string; command: string; cwd: string }): Promise<boolean>
-  /** 작업 폴더 안에서 명령 실행 */
-  runCommand(command: string, cwd: string, signal: AbortSignal): Promise<CommandResult>
+  /** 작업 폴더 안에서 명령 실행 (env: 추가 환경 변수) */
+  runCommand(command: string, cwd: string, signal: AbortSignal, env?: Record<string, string>): Promise<CommandResult>
+  /** 하네스(읽기 전용) 폴더 지키기: 호출 전 상태 저장 → 호출 뒤 바뀐 곳 되돌리기 */
+  folderGuard?: {
+    snapshot(dir: string): Promise<unknown>
+    check(snap: unknown): Promise<{ changed: string[]; restored: string[]; kept: string[] }>
+  }
   /** 작업 폴더의 `git diff --stat` (git 저장소가 아니면 빈 문자열) */
   gitDiffStat(cwd: string, base?: string): Promise<string>
   sleep?(ms: number, signal: AbortSignal): Promise<void>
@@ -87,6 +93,8 @@ interface RunState {
   /** 현재 진행 중인 호출의 역할 */
   callRoleName?: RoleName
   manualHandoff?: RoleName
+  /** 사람이 고른 넘길 모델 (체인 위치). 없으면 다음 모델 */
+  manualTarget?: number
   /** 컨텍스트 초과 시 줄어드는 최근 메시지 수 */
   recentN: number
 }
@@ -133,6 +141,25 @@ export function extractNotes(text: string): string[] {
     .filter((x): x is string => !!x)
     .map((x) => x.slice(0, 500))
     .slice(0, 5)
+}
+
+/**
+ * 답의 "NEXT: …" 줄 → 사람이 다음에 보낼 만한 지시 추천 (Codex처럼 입력창 위에 띄움).
+ * 본문에서는 빼고 돌려준다. 코드 블록 안의 줄은 건드리지 않는다.
+ */
+export function extractSuggestions(text: string): { text: string; suggestions: string[] } {
+  const suggestions: string[] = []
+  let inCode = false
+  const kept = text.split('\n').filter((l) => {
+    if (/^\s*```/.test(l)) inCode = !inCode
+    if (inCode) return true
+    const m = /^\s*(?:[-*]\s*)?(?:\*\*)?NEXT(?:\*\*)?\s*[:：]\s*(.+)$/i.exec(l)
+    if (!m) return true
+    const v = m[1].replace(/^["'`“]|["'`”]$/g, '').trim()
+    if (v && suggestions.length < 4 && !suggestions.includes(v)) suggestions.push(v.slice(0, 160))
+    return false
+  })
+  return { text: suggestions.length ? kept.join('\n').trimEnd() : text, suggestions }
 }
 
 interface QueueItem {
@@ -216,13 +243,14 @@ export class Engine {
 
   // ---------------- 공개 API ----------------
 
-  createTask(input: { title?: string; goal: string; workdir?: string; worktree?: WorktreeInfo; parentId?: string; orch?: OrchState; config: TaskConfig }): Task {
+  createTask(input: { title?: string; goal: string; workdir?: string; worktree?: WorktreeInfo; folders?: TaskFolder[]; parentId?: string; orch?: OrchState; config: TaskConfig }): Task {
     const t: Task = {
       id: this.newId(),
       title: input.title?.trim() || input.goal.trim().split('\n')[0].slice(0, 60),
       goal: input.goal.trim(),
       workdir: input.workdir || undefined,
       worktree: input.worktree,
+      folders: input.folders?.length ? input.folders : undefined,
       parentId: input.parentId,
       orch: input.orch,
       config: input.config,
@@ -406,11 +434,21 @@ export class Engine {
     rs.callAbort?.abort()
   }
 
-  /** 사용자 수동 "다른 AI로 넘기기". 실행 중이면 현재 호출을 끊고 다음 모델이 이어받는다. */
-  async requestHandoff(taskId: string, role: RoleName = 'worker'): Promise<void> {
+  /**
+   * 사용자 수동 인계. target이 있으면 체인의 그 모델로(이미 지나간 모델로 되돌아가기도 가능), 없으면 다음 모델로.
+   * 실행 중이면 현재 호출을 끊고 그 모델이 이어받는다.
+   */
+  async requestHandoff(taskId: string, role: RoleName = 'worker', target?: number): Promise<void> {
+    const task = this.mustTask(taskId)
+    const chain = chainFor(task.config, role)
+    if (target !== undefined) {
+      if (!Number.isInteger(target) || target < 0 || target >= chain.length) throw new Error('체인에 없는 모델입니다.')
+      if (target === (task.active[role] ?? 0)) return
+    }
     const rs = this.runs.get(taskId)
     if (rs) {
       rs.manualHandoff = role
+      rs.manualTarget = target
       // 해당 역할이 지금 호출 중이면 끊고 즉시 인계, 아니면 그 역할의 다음 호출 직전에 인계
       if (rs.callRoleName === role) rs.callAbort?.abort()
       return
@@ -418,7 +456,7 @@ export class Engine {
     const temp: RunState = { abort: new AbortController(), recentN: this.deps.getSettings().handoffRecentMessages || 8 }
     this.runs.set(taskId, temp)
     try {
-      await this.handoff(temp, taskId, role, 'manual')
+      await this.handoff(temp, taskId, role, 'manual', target)
     } catch (e) {
       this.addItem(taskId, 'error', e instanceof Error ? e.message : String(e))
     } finally {
@@ -472,17 +510,39 @@ export class Engine {
     }
   }
 
+  /** 하네스 폴더가 호출 중에 바뀌었으면 되돌리고 알린다 */
+  private async checkHarness(taskId: string, harness: TaskFolder[], snaps: unknown[], guard: NonNullable<EngineDeps['folderGuard']>): Promise<void> {
+    for (let i = 0; i < harness.length; i++) {
+      if (!snaps[i]) continue
+      const r = await guard.check(snaps[i]).catch(() => undefined)
+      if (!r?.changed.length) continue
+      const list = (xs: string[]) => xs.slice(0, 8).map((x) => `\`${x}\``).join(', ') + (xs.length > 8 ? ` 외 ${xs.length - 8}개` : '')
+      const parts = [`⚠ 하네스 폴더 ${harness[i].name}가 바뀌었습니다 (읽기 전용).`]
+      if (r.restored.length) parts.push(`되돌림: ${list(r.restored)}`)
+      if (r.kept.length) parts.push(`되돌리지 못함(원래 고치던 파일이거나 git이 아님): ${list(r.kept)}`)
+      this.addItem(taskId, 'system', parts.join(' '), { harness: harness[i].path, ...r })
+      this.setLedger(taskId, appendToSection(this.mustTask(taskId).ledger, '열린 이슈', `- 하네스 폴더(${harness[i].name})는 수정 금지: ${r.changed.slice(0, 5).join(', ')}${r.restored.length ? ' (되돌림)' : ''}`))
+    }
+  }
+
   private async runVerify(rs: RunState, taskId: string, cwd: string, command: string): Promise<{ code: number; output: string }> {
+    // 하네스가 있으면 검증은 하네스 폴더에서, 에이전트 폴더 경로를 환경 변수로 넘긴다
+    const task = this.mustTask(taskId)
+    const harnessDir = task.folders?.find((f) => f.role === 'harness')?.path
+    const runCwd = harnessDir ?? cwd
+    const env: Record<string, string> = { RELAY_AGENT_DIR: cwd }
+    if (harnessDir) env.RELAY_HARNESS_DIR = harnessDir
+    ;(task.folders ?? []).filter((f) => f.role === 'repo').forEach((f, i) => (env[`RELAY_DIR_${i + 1}`] = f.path))
     const settings = this.deps.getSettings()
-    const approved = settings.autoApproveCommands || (await this.deps.approveCommand({ taskId, command, cwd }))
+    const approved = settings.autoApproveCommands || (await this.deps.approveCommand({ taskId, command, cwd: runCwd }))
     if (!approved) throw new StopError(`명령 실행이 거부되어 중지했습니다: ${command}`)
     if (rs.abort.signal.aborted) throw new StopError('중지됨')
-    const itemId = this.addItem(taskId, 'command', `$ ${command}\n(실행 중…)`, { command, cwd })
-    const raw = await this.deps.runCommand(command, cwd, rs.abort.signal)
+    const itemId = this.addItem(taskId, 'command', `$ ${command}\n(실행 중…)`, { command, cwd: runCwd })
+    const raw = await this.deps.runCommand(command, runCwd, rs.abort.signal, env)
     // 색 코드는 화면·모델 프롬프트 모두에 쓸모없고 토큰만 차지한다
     const res = { ...raw, output: stripAnsi(raw.output) }
     if (rs.abort.signal.aborted) throw new StopError('중지됨')
-    this.updateItem(taskId, itemId, `$ ${command}\n(exit ${res.code})\n${res.output.slice(-8000)}`, { command, cwd, code: res.code })
+    this.updateItem(taskId, itemId, `$ ${command}\n(exit ${res.code})\n${res.output.slice(-8000)}`, { command, cwd: runCwd, code: res.code })
     return res
   }
 
@@ -517,7 +577,9 @@ export class Engine {
 
       if (rs.manualHandoff === role) {
         rs.manualHandoff = undefined
-        await this.handoff(rs, taskId, role, 'manual')
+        const target = rs.manualTarget
+        rs.manualTarget = undefined
+        await this.handoff(rs, taskId, role, 'manual', target)
         continue
       }
       this.checkTaskBudget(task)
@@ -563,7 +625,9 @@ export class Engine {
       }
       if (rs.manualHandoff === role) {
         rs.manualHandoff = undefined
-        await this.handoff(rs, taskId, role, 'manual')
+        const target = rs.manualTarget
+        rs.manualTarget = undefined
+        await this.handoff(rs, taskId, role, 'manual', target)
         continue
       }
       const action = this.handleCallError(rs, r.error!)
@@ -595,12 +659,13 @@ export class Engine {
   }
 
   /** 다음 모델로 인계. 가능하면 현재 모델이 먼저 Ledger를 갱신한다. */
-  private async handoff(rs: RunState, taskId: string, role: RoleName, reason: HandoffReason): Promise<void> {
+  private async handoff(rs: RunState, taskId: string, role: RoleName, reason: HandoffReason, target?: number): Promise<void> {
     const task = this.mustTask(taskId)
     const chain = chainFor(task.config, role)
     const idx = task.active[role] ?? 0
     const from = chain[idx]
-    const { next, skipped } = nextChainIndex(chain, idx, reason, this.deps.getSettings().skipSameProviderOnQuota, this.deps.quotaGroupOf)
+    const { next, skipped } =
+      target !== undefined && target >= 0 && target < chain.length ? { next: target, skipped: [] as string[] } : nextChainIndex(chain, idx, reason, this.deps.getSettings().skipSameProviderOnQuota, this.deps.quotaGroupOf)
     const to = chain[next]
     const skipNote = skipped.length ? ` (같은 프로바이더라 건너뜀: ${skipped.join(', ')})` : ''
     if (!to) {
@@ -609,14 +674,15 @@ export class Engine {
     }
     // 쿼터 소진·레이트 리밋이면 현재 모델은 호출 불가 → 다음 모델이 요약부터
     let refreshed = false
-    if (reason === 'manual' || reason === 'budget' || reason === 'context_overflow') {
+    // (체인을 다 쓴 뒤 되돌아가는 경우처럼) 넘겨주는 모델이 없으면 정리 없이 새 모델이 요약부터
+    if (from && (reason === 'manual' || reason === 'budget' || reason === 'context_overflow')) {
       const r = await this.invoke(rs, taskId, role, from, LEDGER_REFRESH_INSTRUCTION, {
         ledgerRefresh: true,
         recentN: reason === 'context_overflow' ? 2 : undefined
       })
       refreshed = r.ok
     }
-    const pending: PendingHandoff = { from, to, reason, needsSummary: !refreshed }
+    const pending: PendingHandoff = { from: from ?? '(없음)', to, reason, needsSummary: !refreshed }
     this.setTask(taskId, {
       active: { ...this.mustTask(taskId).active, [role]: next },
       pending: { ...this.mustTask(taskId).pending, [role]: pending }
@@ -662,7 +728,7 @@ export class Engine {
       return { ok: false, text: '', model: ref, error, itemId }
     }
     const roleCfg = task.config.roles[role]
-    const system = buildSystemPrompt(role, roleCfg?.systemPrompt, task.goal, task.workdir, !opts.panel)
+    const system = buildSystemPrompt(role, roleCfg?.systemPrompt, task.goal, task.workdir, !opts.panel, task.folders)
     const content = buildUserMessage({
       ledger: task.ledger,
       recent: transcript(
@@ -679,6 +745,11 @@ export class Engine {
       rs.callAbort = callAbort
       rs.callRoleName = role
     }
+    // 추가 폴더: 하네스는 읽기만(호출 전후 비교해 되돌림), repo는 같이 고침
+    const harness = (task.folders ?? []).filter((f) => f.role === 'harness')
+    const repos = (task.folders ?? []).filter((f) => f.role === 'repo')
+    const guard = this.deps.folderGuard
+    const snaps = guard && harness.length ? await Promise.all(harness.map((f) => guard.snapshot(f.path).catch(() => undefined))) : []
     let streamed = ''
     // 받는 중인 글·도구 진행 기록: 메모리에 최신본을 두고(화면 복원용), 저장은 0.7초에 한 번 (마지막 조각도 타이머로 저장)
     const live = { content: '', meta: { ...meta, streaming: true } as Record<string, unknown> }
@@ -701,7 +772,14 @@ export class Engine {
     }
     const result = await provider
       .run(
-        { model, system, messages: [{ role: 'user', content }], cwd: task.workdir, extraDirs: this.deps.attachmentDirs?.(taskId) },
+        {
+          model,
+          system,
+          messages: [{ role: 'user', content }],
+          cwd: task.workdir,
+          extraDirs: [...harness.map((f) => f.path), ...(this.deps.attachmentDirs?.(taskId) ?? [])],
+          writeDirs: repos.map((f) => f.path)
+        },
         (e) => {
           if (e.type === 'text') {
             const offset = seg.length
@@ -736,6 +814,7 @@ export class Engine {
       })
     if (activity.length) meta.activity = activity
     const toolUsed = activity.length > 0
+    if (guard) await this.checkHarness(taskId, harness, snaps, guard)
     rs.abort.signal.removeEventListener('abort', onParentAbort)
     if (rs.callAbort === callAbort) {
       rs.callAbort = undefined
@@ -755,9 +834,12 @@ export class Engine {
       else this.updateItem(taskId, itemId, `${shownPartial ? shownPartial + '\n\n' : ''}(실패) [${result.error.kind}] ${result.error.message}`, { ...meta, error: result.error, usage })
       return { ok: false, text: partial, model: ref, error: result.error, itemId }
     }
-    const { text, ledger } = applyLedgerUpdate(this.mustTask(taskId).ledger, result.text)
+    const { text: rawText, ledger } = applyLedgerUpdate(this.mustTask(taskId).ledger, result.text)
+    // 다음 지시 추천(NEXT: 줄)은 본문에서 빼서 따로 둔다
+    const { text, suggestions } = extractSuggestions(rawText)
+    if (suggestions.length) meta.suggestions = suggestions
     // 본문(최종 답): 도구를 썼다면 마지막 도구 사용 뒤의 글. 그런 글이 없으면 전체
-    const shown = (toolUsed && seg.trim() && applyLedgerUpdate('', seg).text.trim()) || text
+    const shown = (toolUsed && seg.trim() && extractSuggestions(applyLedgerUpdate('', seg).text).text.trim()) || text
     if (ledger) this.setLedger(taskId, ledger)
     else if (role === 'worker' && !opts.panel && !opts.ledgerRefresh) {
       const summary = shown.trim().split('\n').find((l) => l.trim())?.slice(0, 80) ?? '(빈 응답)'
@@ -807,6 +889,27 @@ export class Engine {
     const t = this.deps.store.updateTask(id, patch)
     this.deps.emit({ type: 'task', task: t })
     return t
+  }
+
+  /**
+   * 역할의 모델 체인 고치기 (모델 추가·빼기·순서). 지금 답하는 모델은 그대로 두고 위치만 맞춘다.
+   * 실행 중이면 지금 모델 앞쪽은 건드릴 수 없다 (진행 중인 호출과 어긋나지 않게).
+   */
+  setChain(taskId: string, role: RoleName, chain: string[]): Task {
+    const t = this.mustTask(taskId)
+    const clean = chain.map((x) => String(x).trim()).filter(Boolean)
+    if (!clean.length) throw new Error('모델이 하나 이상 있어야 합니다.')
+    const cur = chainFor(t.config, role)
+    const idx = t.active[role] ?? 0
+    const activeRef = cur[idx]
+    let nextIdx = activeRef ? clean.indexOf(activeRef) : -1
+    if (activeRef && nextIdx < 0) {
+      if (this.runs.has(taskId)) throw new Error('지금 답하는 모델은 실행 중에 뺄 수 없습니다. 다른 모델로 넘긴 뒤 빼세요.')
+      nextIdx = Math.min(idx, clean.length - 1)
+    }
+    if (nextIdx < 0) nextIdx = Math.min(idx, clean.length - 1)
+    const roles = { ...t.config.roles, [role]: { ...t.config.roles[role], chain: clean } }
+    return this.patchTask(taskId, { config: { ...t.config, roles }, active: { ...t.active, [role]: nextIdx } })
   }
 
   getTask(id: string): Task | undefined {

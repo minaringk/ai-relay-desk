@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ActivityEntry, RoleName, TimelineItem } from '@core/types'
 import { REASON_LABEL } from '@core/prompts'
 import { stripAnsi } from '@core/markdown'
-import { api, errMsg, tasks, type Attachment, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
+import { api, errMsg, orch, tasks, type Attachment, type AutomationInput, type EngineEvent, type ProviderStatus, type TaskWithRun, type UsageRow } from '../api'
 import { InlineMarkdown, Markdown } from '../components/Markdown'
 import { ChainEditor } from '../components/ChainEditor'
 import { ModelSelect } from '../components/ModelSelect'
@@ -13,6 +13,11 @@ import { OrchPanel } from '../components/OrchPanel'
 import { AttachButton, AttachmentChip, PendingAttachments, useAttachments } from '../components/Attachments'
 import { FilesPanel } from '../components/FilesPanel'
 import { enterToSend, fmtTokens, modelColor, modelLabel } from '../util'
+
+/** "오케스트레이션으로 옮기자"처럼 작업 방식을 바꾸자는 말인지 (작업자에게 보내지 않고 Relay가 직접 처리) */
+export function asksForOrchestration(text: string): boolean {
+  return /오케스트레이션|orchestrat/i.test(text) && text.trim().length <= 200
+}
 
 const FLOW_LABEL = { relay: 'Relay', crosscheck: 'Cross-check', tester: 'Tester loop', panel: 'Panel' }
 const STATUS_LABEL = { idle: '대기', running: '실행 중', done: '완료', error: '오류', stopped: '중지됨' }
@@ -29,6 +34,9 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
   const [panel, setPanel] = useState<'ledger' | 'changes' | 'files'>('ledger')
   const [flowEdit, setFlowEdit] = useState<'crosscheck' | 'tester' | null>(null)
   const [flowErr, setFlowErr] = useState('')
+  // 오케스트레이션으로 옮기기: 확인 단계 (보내려던 말이 있으면 그대로 보낼 수도 있게 들고 있음)
+  const [toOrch, setToOrch] = useState<{ pending?: string } | null>(null)
+  const [orchBusy, setOrchBusy] = useState(false)
   const [flowReviewer, setFlowReviewer] = useState<string[]>([])
   const [flowVerify, setFlowVerify] = useState('npm test')
   const [fileTabs, setFileTabs] = useState<string[]>([])
@@ -124,6 +132,21 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
   const suggestions = !running && lastItem?.kind === 'assistant' && Array.isArray(lastItem.meta?.suggestions) ? (lastItem.meta!.suggestions as string[]) : []
   const viewTask = vf ? { ...task, id: `${task.id}#${fi}`, workdir: vf.path, worktree: vf.worktree } : task
   const roles = (Object.keys(task.config.roles) as RoleName[]).filter((r) => task.config.roles[r]?.chain.length)
+  const canOrch = !task.orch && !task.parentId && !!task.workdir && !task.folders?.length
+  const moveToOrch = async () => {
+    setOrchBusy(true)
+    setFlowErr('')
+    try {
+      const t = await orch.fromTask(taskId)
+      setToOrch(null)
+      setInput('')
+      openTask(t.id)
+    } catch (er) {
+      setFlowErr(errMsg(er))
+    } finally {
+      setOrchBusy(false)
+    }
+  }
 
   // 실행 중이어도 보낼 수 있다: 대기열에 들어갔다가 지금 차례가 끝나면 순서대로 이어서 보내진다
   // 미리 보내기(실행 중이면 대기열) / 즉시 보내기(지금 차례를 멈추고 바로)
@@ -131,6 +154,10 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
     const text = input.trim()
     if (!text && !att.list.length) return
     const files = att.list
+    if (canOrch && !files.length && asksForOrchestration(text)) {
+      setToOrch({ pending: text })
+      return
+    }
     setInput('')
     att.clear()
     stick.current = true
@@ -181,6 +208,11 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
         {running && (
           <button className="btn danger" onClick={() => tasks.stop(taskId)}>
             중지
+          </button>
+        )}
+        {canOrch && (
+          <button className="btn ghost" title="지금 작업 상태에서 하위 작업으로 나눠 워크트리별로 병렬 진행 (계획은 승인 후 시작)" onClick={() => setToOrch({})}>
+            오케스트레이션으로 옮기기
           </button>
         )}
         {makeAutomation && !task.orch && !task.parentId && (
@@ -239,6 +271,36 @@ export function TaskView({ taskId, providers, onDeleted, openTask, makeAutomatio
             <span className="muted small" style={{ flexBasis: '100%' }}>
               {flowEdit === 'crosscheck' ? '다음 메시지부터 Worker가 작성하면 리뷰 모델이 PASS를 낼 때까지 검토·수정합니다.' : '다음 메시지부터 Worker가 고친 뒤 작업 폴더에서 이 명령을 돌려 통과할 때까지 반복합니다.'}
             </span>
+          </div>
+        )}
+        {toOrch && (
+          <div className="flow-switch">
+            <strong className="small">Relay 오케스트레이션으로 옮기기</strong>
+            <span className="muted small" style={{ flexBasis: '100%' }}>
+              {running ? '지금 실행을 멈추고, ' : ''}
+              {task.worktree ? '커밋 안 된 변경은 이 작업 브랜치에 커밋한 뒤, ' : ''}그 상태에서 통합 브랜치를 만들어 계획 모델({(task.config.roles.judge?.chain ?? task.config.roles.worker?.chain ?? task.config.panelModels ?? [])[0] ?? '-'})이 하위 작업을 나눕니다. 계획은 승인해야 시작합니다.
+            </span>
+            <button className="btn small" onClick={() => setToOrch(null)}>
+              취소
+            </button>
+            {toOrch.pending && (
+              <button
+                className="btn small"
+                title="옮기지 않고 이 말을 작업자에게 그대로 보냅니다"
+                onClick={async () => {
+                  const text = toOrch.pending!
+                  setToOrch(null)
+                  setInput('')
+                  stick.current = true
+                  await tasks.send(taskId, text, [])
+                }}
+              >
+                그냥 보내기
+              </button>
+            )}
+            <button className="btn small primary" disabled={orchBusy} onClick={moveToOrch}>
+              {orchBusy ? '옮기는 중…' : '옮기기'}
+            </button>
           </div>
         )}
         {flowErr && <div className="errors small" style={{ flexBasis: '100%' }}>{flowErr}</div>}

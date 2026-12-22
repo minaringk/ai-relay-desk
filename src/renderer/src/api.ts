@@ -259,7 +259,9 @@ export const orch = {
   answer: (id: string, key: string, text: string) => call<void>('orch:answer', id, key, text),
   /** 공유 메모판에 올리기 (실행 중인 작업자에게 전달) */
   post: (id: string, text: string) => call<void>('orch:post', id, text),
-  resume: (id: string) => call<void>('orch:resume', id)
+  resume: (id: string) => call<void>('orch:resume', id),
+  /** 진행 중인 작업을 오케스트레이션으로 옮기기 (그 작업의 현재 상태에서 시작) */
+  fromTask: (id: string, opts?: { maxParallel?: number }) => call<Task>('orch:fromTask', id, opts)
 }
 
 // ---------- 프로젝트 · 워크트리 정리 ----------

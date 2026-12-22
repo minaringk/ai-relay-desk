@@ -10,6 +10,10 @@ import { CliServer } from './cliServer'
 import { HookRunner } from './hooks'
 import { registerAutomationIpc, registerCliIpc, registerHookIpc, registerPortsIpc, registerDebugIpc, registerExplorerIpc, registerOrchIpc, registerProjectIpc, registerTermIpc, registerIpc, registerTaskIpc } from './ipc'
 import { Services } from './services'
+import { scrubForeignHostEnv } from '../core/node/env'
+
+// Orca 등 다른 앱의 터미널에서 켜졌어도 작업자·터미널·훅이 그 앱의 CLI·스킬을 쓰지 않도록
+scrubForeignHostEnv()
 
 function createWindow(): void {
   const win = new BrowserWindow({

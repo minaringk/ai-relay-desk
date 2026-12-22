@@ -4,12 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { commitAll, createTaskWorktree, fileDiff, listChanges, listRefs, mergeIntoTarget, pushBranch, removeTaskWorktree, repoInfo, sourceStatus } from '../core/node/worktree'
 import { detectBinary } from '../core/node/detect'
 import { filterFiles, listFiles, readText, writeText } from '../core/node/files'
-import { Orchestrator } from '../core/orchestrator'
+import { Orchestrator, orchFromTask } from '../core/orchestrator'
 import { attributePorts, parseLsofCwd, parseLsofListen, parsePs } from '../core/ports'
 import { nodeOrchDeps } from '../core/node/orchDeps'
 import { execFile } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import type { FaultRule } from '../core/providers/faults'
 import { validateTaskConfig } from '../core/engine'
 import { redactSecrets } from '../core/explorer/redact'
@@ -438,6 +438,8 @@ export interface OrchCreateInput {
   /** 리뷰 모델 (cross-check 하위 작업·최종 교차 검증) */
   reviewerChain?: string[]
   finalReview?: boolean
+  /** 통합 브랜치를 시작할 기준 (기본: 프로젝트 기준 또는 원본의 현재 HEAD) */
+  baseRef?: string
 }
 export function registerOrchIpc(s: Services, host: EngineHost): { orchestrator: Orchestrator; create: (input: OrchCreateInput) => Promise<Task> } {
   const { engine, store } = host
@@ -458,7 +460,7 @@ export function registerOrchIpc(s: Services, host: EngineHost): { orchestrator: 
     if (!input.workdir || !(await repoInfo(input.workdir))) throw new Error('오케스트레이션에는 git 저장소 작업 폴더가 필요합니다.')
     const title = String(input.title ?? '').trim() || goal.split('\n')[0].slice(0, 60)
     // 통합 브랜치: 하위 작업들이 여기로 합쳐지고, 마지막에 사람이 원본에 합친다
-    const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root, id: crypto.randomUUID(), title: `orch ${title}`, baseRef: await s.projects?.baseRefFor(input.workdir) })
+    const { info, workdir } = await createTaskWorktree({ workdir: input.workdir, root, id: crypto.randomUUID(), title: `orch ${title}`, baseRef: input.baseRef?.trim() || (await s.projects?.baseRefFor(input.workdir)) })
     const t = engine.createTask({
       title,
       goal,
@@ -480,6 +482,37 @@ export function registerOrchIpc(s: Services, host: EngineHost): { orchestrator: 
     return t
   }
   ipcMain.handle('orch:create', (_e, input: OrchCreateInput) => create(input))
+  // 진행 중인 작업을 오케스트레이션으로 옮기기: 그 작업의 현재 상태(커밋 안 된 변경 포함)에서 통합 브랜치를 시작
+  ipcMain.handle('orch:fromTask', async (_e, id: string, opts?: { maxParallel?: number }) => {
+    const src = store.getTask(String(id))
+    if (!src) throw new Error('작업을 찾을 수 없습니다.')
+    if (src.orch || src.parentId) throw new Error('이미 오케스트레이션에 속한 작업입니다.')
+    if (!src.workdir) throw new Error('작업 폴더가 없는 작업은 오케스트레이션으로 옮길 수 없습니다.')
+    if (src.folders?.length) throw new Error('여러 폴더·하네스 작업은 아직 오케스트레이션으로 옮길 수 없습니다.')
+    if (engine.isRunning(src.id)) engine.stop(src.id)
+    const plan = orchFromTask(src, store.listItems(src.id))
+    let workdir = src.workdir
+    let baseRef: string | undefined
+    const wt = src.worktree && !src.worktree.removedAt ? src.worktree : undefined
+    if (wt) {
+      // 작업 워크트리의 변경을 그 브랜치에 커밋해 두고, 그 브랜치에서 통합 브랜치를 시작한다
+      const st = await sourceStatus(wt)
+      if (st.uncommitted) {
+        await commitAll(wt.path, `Relay: "${src.title}" 진행분 (오케스트레이션으로 옮기기 전)`)
+        engine.note(src.id, '커밋 안 된 변경을 작업 브랜치에 커밋했습니다 (오케스트레이션으로 옮기기).')
+      }
+      const rel = relative(wt.path, src.workdir)
+      workdir = rel && !rel.startsWith('..') ? join(wt.repo, rel) : wt.repo
+      baseRef = wt.branch
+    } else {
+      const info = await repoInfo(src.workdir)
+      if (!info) throw new Error('오케스트레이션에는 git 저장소 작업 폴더가 필요합니다.')
+      if (info.dirty) throw new Error(`작업 폴더에 커밋 안 된 변경이 ${info.dirty}개 있습니다. 오케스트레이션은 새 워크트리에서 돌기 때문에 이 변경을 보지 못합니다. 먼저 커밋하세요.`)
+    }
+    const t = await create({ ...plan, workdir, baseRef, maxParallel: opts?.maxParallel, finalReview: plan.reviewerChain.length > 0 })
+    engine.note(src.id, `오케스트레이션으로 옮겼습니다 → "${t.title}"`, { orchTaskId: t.id })
+    return t
+  })
   ipcMain.handle('orch:replan', (_e, id: string) => {
     void o.plan(String(id)).catch((err) => console.error('[orch]', err))
   })

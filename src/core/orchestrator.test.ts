@@ -337,3 +337,26 @@ describe('흐름 연결: 하위 작업 Cross-check + 최종 교차 검증', () =
     expect(h.store.getTask(parent.id)!.orch!.review).toMatchObject({ verdict: 'FAIL', accepted: true })
   })
 })
+
+describe('orchFromTask: 진행 중인 작업을 오케스트레이션으로', () => {
+  it('목표·Ledger·사람 지시를 담고, 옮기자는 말은 뺀다. 모델은 작업 설정에서', async () => {
+    const { orchFromTask } = await import('./orchestrator')
+    const task = {
+      id: 't1', title: '폴노트', goal: '노트 앱 만들기', ledger: '## 완료\n- 저장 기능', status: 'idle', active: {}, createdAt: 0, updatedAt: 0,
+      config: { flow: 'crosscheck', roles: { worker: { chain: ['a:x', 'b:y'] }, reviewer: { chain: ['c:z'] } } }
+    } as unknown as import('./types').Task
+    const items = [
+      { id: '1', taskId: 't1', kind: 'user', content: '검색도 넣어줘', createdAt: 1 },
+      { id: '2', taskId: 't1', kind: 'assistant', content: '했음', createdAt: 2 },
+      { id: '3', taskId: 't1', kind: 'user', content: '이 작업을 오케스트레이션으로 옮겨서 작업하자', createdAt: 3 }
+    ] as import('./types').TimelineItem[]
+    const r = orchFromTask(task, items)
+    expect(r.goal).toContain('노트 앱 만들기')
+    expect(r.goal).toContain('저장 기능')
+    expect(r.goal).toContain('검색도 넣어줘')
+    expect(r.goal).not.toContain('오케스트레이션으로 옮겨')
+    expect(r.plannerChain).toEqual(['a:x', 'b:y'])
+    expect(r.workerChain).toEqual(['a:x', 'b:y'])
+    expect(r.reviewerChain).toEqual(['c:z'])
+  })
+})

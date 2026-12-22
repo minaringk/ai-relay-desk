@@ -57,12 +57,18 @@ export function orchFromTask(task: Task, items: TimelineItem[]): { title: string
     .filter((i) => i.kind === 'user' && i.content.trim() && !/오케스트레이션|orchestrat/i.test(i.content))
     .slice(-6)
     .map((i) => `- ${i.content.trim().replace(/\s+/g, ' ').slice(0, 600)}`)
+  // Ledger를 쓰지 않는 흐름(Panel 등)은 진행 내용이 답에만 있다 → 마지막 답 몇 개를 같이 넘긴다
+  const answers = items
+    .filter((i) => i.kind === 'assistant' && i.content.trim())
+    .slice(-2)
+    .map((i) => `## ${i.model ?? '답'}\n${i.content.trim().slice(0, 4000)}`)
   const goal = [
     task.goal.trim(),
     '',
     `(작업 "${task.title}"을 이어받는다. 저장소는 그 작업의 현재 상태에서 시작하며, 이미 한 일은 다시 하지 말고 남은 일을 나눠라.)`,
     task.ledger.trim() ? `\n# 지금까지의 진행 (Task Ledger)\n${task.ledger.trim().slice(0, 6000)}` : '',
-    asks.length ? `\n# 사람이 보낸 지시\n${asks.join('\n')}` : ''
+    asks.length ? `\n# 사람이 보낸 지시\n${asks.join('\n')}` : '',
+    answers.length ? `\n# 최근 답 (참고)\n${answers.join('\n\n')}` : ''
   ]
     .filter((x) => x !== undefined)
     .join('\n')

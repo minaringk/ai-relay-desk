@@ -135,13 +135,19 @@ function joinMessages(req: RunRequest): string {
 
 const withSystem = (req: RunRequest) => (req.system ? `<instructions>\n${req.system}\n</instructions>\n\n` : '') + joinMessages(req)
 
+/** agy 한 번 실행에만 쓰는 설정: 작업 폴더 안 읽기 도구 허용 (규칙의 경로는 접두사로 맞춰진다) */
+export function agyReadSettings(dir: string): string {
+  const tools = ['read_file', 'view_file', 'list_dir', 'grep_search', 'find_by_name']
+  return JSON.stringify({ permissions: { allow: tools.map((t) => `${t}(${dir})`) } })
+}
+
 const SPECS: Record<CliType, CliSpec> = {
   // agy -p "<prompt>" --output-format stream-json [--model m] --mode accept-edits|plan  (Google Antigravity CLI)
   // 이벤트: {event:'init'} {event:'step_update', step_update:{step_type,state}} {event:'result', result:{status, response, error, usage}}
   'cli-antigravity': {
     systemInArgs: false,
     promptInArgs: true,
-    args: (model, hasWorkdir, _cwd, _system, prompt, perm) => [
+    args: (model, hasWorkdir, cwd, _system, prompt, perm) => [
       '-p',
       prompt ?? '',
       '--output-format',
@@ -149,6 +155,8 @@ const SPECS: Record<CliType, CliSpec> = {
       // 작업 폴더가 있을 때만 파일 편집 허용, 없으면 계획(읽기) 모드
       '--mode',
       hasWorkdir ? 'accept-edits' : 'plan',
+      // 비대화형(-p)에서는 권한을 물을 수 없어 자동 거부되고 답 없이 끝난다 → 작업 폴더 읽기는 이번 실행에만 허용
+      ...(hasWorkdir && perm?.policy !== 'all' ? ['--settings', agyReadSettings(cwd)] : []),
       ...(perm?.policy === 'all' ? ['--dangerously-skip-permissions'] : []),
       ...(model ? ['--model', model] : [])
     ],
@@ -175,10 +183,19 @@ const SPECS: Record<CliType, CliSpec> = {
         st.stopReason = String(r.finished_reason ?? r.status ?? '')
         if (String(r.status).toUpperCase() === 'ERROR' || r.error) {
           st.error = normalizeError({ message: String(r.error || r.finished_reason || 'agy 오류') })
-        } else if (typeof r.response === 'string' && r.response) {
+        } else if (typeof r.response === 'string' && r.response.trim()) {
           // 최종 응답이 기준 (스트리밍이 없었던 경우에도 표시)
           if (!st.streamed) emit({ type: 'text', delta: r.response })
           st.text = r.response.trim()
+        } else if (!st.text.trim()) {
+          // 권한이 자동 거부되면 agy는 SUCCESS + 빈 응답으로 끝난다 → 성공으로 넘기지 않는다
+          const denied = Array.isArray(r.denied_actions) ? (r.denied_actions as { action?: string }[]).map((d) => d.action).filter(Boolean) : []
+          st.error = {
+            kind: 'other',
+            message: denied.length
+              ? `Antigravity가 ${[...new Set(denied)].join(', ')} 권한이 필요했지만 비대화형 실행이라 자동 거부되어 답 없이 끝났습니다. 필요하면 설정에서 이 CLI의 명령 권한을 넓히세요.`
+              : `Antigravity가 빈 응답으로 끝났습니다 (상태: ${String(r.status ?? '알 수 없음')}).`
+          }
         }
       }
     }

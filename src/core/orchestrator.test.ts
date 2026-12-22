@@ -347,7 +347,7 @@ describe('orchFromTask: 진행 중인 작업을 오케스트레이션으로', ()
     } as unknown as import('./types').Task
     const items = [
       { id: '1', taskId: 't1', kind: 'user', content: '검색도 넣어줘', createdAt: 1 },
-      { id: '2', taskId: 't1', kind: 'assistant', content: '했음', createdAt: 2 },
+      { id: '2', taskId: 't1', kind: 'assistant', model: 'a:x', content: '검색 기능 추가함', createdAt: 2 },
       { id: '3', taskId: 't1', kind: 'user', content: '이 작업을 오케스트레이션으로 옮겨서 작업하자', createdAt: 3 }
     ] as import('./types').TimelineItem[]
     const r = orchFromTask(task, items)
@@ -355,6 +355,7 @@ describe('orchFromTask: 진행 중인 작업을 오케스트레이션으로', ()
     expect(r.goal).toContain('저장 기능')
     expect(r.goal).toContain('검색도 넣어줘')
     expect(r.goal).not.toContain('오케스트레이션으로 옮겨')
+    expect(r.goal).toContain('검색 기능 추가함') // Ledger가 비어도(Panel 등) 최근 답이 들어감
     expect(r.plannerChain).toEqual(['a:x', 'b:y'])
     expect(r.workerChain).toEqual(['a:x', 'b:y'])
     expect(r.reviewerChain).toEqual(['c:z'])

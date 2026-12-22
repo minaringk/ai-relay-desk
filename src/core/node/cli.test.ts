@@ -194,6 +194,32 @@ describe('agy (Antigravity) 어댑터', () => {
   })
 })
 
+describe('agy 권한 자동 거부 (실제 관찰: agy 1.6.1)', () => {
+  it('작업 폴더 읽기 도구를 이번 실행에만 허용하는 --settings', async () => {
+    const { p, seen } = setup('cli-antigravity', [{ event: 'result', result: { status: 'SUCCESS', response: 'x' } }])
+    await p.run(req(dir), () => {}, new AbortController().signal)
+    const a = seen().args
+    const s = JSON.parse(a[a.indexOf('--settings') + 1]) as { permissions: { allow: string[] } }
+    expect(s.permissions.allow).toContain(`read_file(${dir})`)
+    expect(s.permissions.allow).toContain(`list_dir(${dir})`)
+  })
+  it('SUCCESS인데 빈 응답 + denied_actions → 성공으로 넘기지 않고 오류', async () => {
+    const { p } = setup('cli-antigravity', [
+      { event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', usage: { input_tokens: 1 } } },
+      { event: 'step_update', step_update: { step_index: 2, state: 'ERROR', step_type: 'tool', tool_name: 'read_file', tool_info: { error: { type: 'TOOL_ERROR', message: 'permission check failed' } } } },
+      { event: 'result', result: { status: 'SUCCESS', response: '', usage: { input_tokens: 10, output_tokens: 2 }, denied_actions: [{ action: 'read_file', display_name: 'ReadFile' }] } }
+    ])
+    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.error?.message).toContain('read_file')
+    expect(r.error?.message).toContain('자동 거부')
+  })
+  it('빈 응답만 와도 오류', async () => {
+    const { p } = setup('cli-antigravity', [{ event: 'result', result: { status: 'SUCCESS', response: '' } }])
+    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.error?.message).toContain('빈 응답')
+  })
+})
+
 describe('공통', () => {
   it('중지 신호로 자식 프로세스 종료', async () => {
     const { p } = setup('cli-claude', [], { FAKE_SLEEP: '1' })

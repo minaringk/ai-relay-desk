@@ -1,4 +1,5 @@
 // 작업 폴더 안에서만 셸 명령 실행 + git diff --stat
+import { cleanEnv } from './env'
 import { execFile, spawn } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
@@ -24,7 +25,7 @@ export function runInWorkdir(command: string, cwd: string, workdir: string, sign
     let output = ''
     const child = spawn('/bin/zsh', ['-lc', command], {
       cwd,
-      env: { ...process.env, CI: '1', FORCE_COLOR: '0', ...extraEnv },
+      env: { ...cleanEnv(), CI: '1', FORCE_COLOR: '0', ...extraEnv },
       signal,
       timeout: timeoutMs
     })

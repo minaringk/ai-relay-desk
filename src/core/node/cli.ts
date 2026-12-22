@@ -1,4 +1,5 @@
 // CLI 프로바이더: 구독 요금제로 쓰는 로컬 에이전트(claude -p / codex exec / gemini -p)를 자식 프로세스로 실행
+import { cleanEnv } from './env'
 import { execFile, spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -464,7 +465,7 @@ export class CliProvider implements Provider {
     if (!args) return fallback
     try {
       const out = await new Promise<string>((res, rej) =>
-        execFile(this.opts.bin, args, { timeout: 30_000, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, ...this.opts.env } }, (e, o) => (e ? rej(e) : res(String(o))))
+        execFile(this.opts.bin, args, { timeout: 30_000, maxBuffer: 32 * 1024 * 1024, env: { ...cleanEnv(), ...this.opts.env } }, (e, o) => (e ? rej(e) : res(String(o))))
       )
       const spec = SPECS[this.opts.type]
       const models = spec.parseModels ? spec.parseModels(out) : parseModelLines(out)
@@ -519,7 +520,7 @@ export class CliProvider implements Provider {
       }
       const child = spawn(this.opts.bin, args, {
         cwd,
-        env: { ...process.env, ...this.opts.env, ...moreEnv, NO_COLOR: '1', FORCE_COLOR: '0' },
+        env: { ...cleanEnv(), ...this.opts.env, ...moreEnv, NO_COLOR: '1', FORCE_COLOR: '0' },
         signal,
         timeout: this.opts.timeoutMs ?? 20 * 60_000
       })

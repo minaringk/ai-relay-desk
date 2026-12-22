@@ -15,6 +15,10 @@ export const DEFAULT_ROLE_PROMPTS: Record<RoleName, string> = {
 export const NEXT_INSTRUCTIONS =
   '답의 맨 끝에, 사람이 다음에 보낼 만한 짧은 지시를 2~3개 `NEXT: <지시>` 형식으로 한 줄씩 적어라. 사람 입장에서 쓴 명령문으로(예: `NEXT: 실패한 테스트부터 고쳐줘`), 지금 결과에서 자연스럽게 이어질 것만. QUESTION이 있으면 그 질문에 대한 답이 될 선택지로 적어라. 이 줄들은 화면에서 버튼으로 바뀌고 본문에는 보이지 않는다.'
 
+/** 작업자가 바깥 앱(Orca 등)의 에이전트 관리 기능을 끌어다 쓰지 않게 한다 */
+export const HOST_INSTRUCTIONS =
+  '이 작업은 AI Relay Desk가 실행한다. Orca 같은 다른 에이전트 관리 앱의 CLI·스킬(orca, orca-cli, orchestration 등)이나 하위 에이전트·워크트리를 직접 띄우는 기능을 쓰지 마라. 사람이 "오케스트레이션"·병렬로 나눠 하기를 원하면 직접 나누지 말고, 화면 위쪽의 [오케스트레이션으로 옮기기] 버튼을 누르면 Relay Desk가 지금 작업 상태에서 하위 작업으로 나눠 진행한다고 짧게 안내하라.'
+
 /** 추가 폴더 안내: 하네스는 읽기 전용, repo는 같이 고침 */
 export function foldersPrompt(workdir: string | undefined, folders: TaskFolder[] | undefined): string {
   if (!folders?.length) return ''
@@ -40,6 +44,7 @@ export function buildSystemPrompt(role: RoleName, custom: string | undefined, go
     workdir && !folders?.length ? `작업 폴더: ${workdir}` : '',
     foldersPrompt(workdir, folders),
     '여러 AI가 이 작업을 교대로 수행한다. 아래 Task Ledger가 단일 진실 원천이다.',
+    HOST_INSTRUCTIONS,
     withLedger && (role === 'worker' || role === 'judge') ? LEDGER_INSTRUCTIONS : '',
     withLedger && (role === 'worker' || role === 'judge') ? NEXT_INSTRUCTIONS : ''
   ]

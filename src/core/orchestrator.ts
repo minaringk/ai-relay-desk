@@ -4,7 +4,7 @@
 // git·파일 작업은 deps로 주입한다 (테스트는 실제 git 임시 저장소 + Mock 모델).
 import { extractNotes, type Engine } from './engine'
 import { parseVerdict } from './prompts'
-import type { OrchState, OrchSubtask, SubtaskFlow, Task, TaskConfig, WorktreeInfo } from './types'
+import type { OrchState, OrchSubtask, SubtaskFlow, Task, TaskConfig, TimelineItem, WorktreeInfo } from './types'
 
 export interface OrchDeps {
   engine: Engine
@@ -45,6 +45,29 @@ export function planPrompt(goal: string, maxParallel: number): string {
     '# 목표',
     goal
   ].join('\n')
+}
+
+/** 이미 진행 중인 작업을 오케스트레이션으로 옮길 때의 목표·모델: 원래 목표 + 지금까지의 진행(Ledger) + 사람이 보낸 지시 */
+export function orchFromTask(task: Task, items: TimelineItem[]): { title: string; goal: string; plannerChain: string[]; workerChain: string[]; reviewerChain: string[] } {
+  const roles = task.config.roles
+  const workerChain = (roles.worker?.chain?.length ? roles.worker.chain : task.config.panelModels ?? []).filter(Boolean)
+  const plannerChain = (roles.judge?.chain?.length ? roles.judge.chain : workerChain).filter(Boolean)
+  const reviewerChain = (roles.reviewer?.chain ?? []).filter(Boolean)
+  const asks = items
+    .filter((i) => i.kind === 'user' && i.content.trim() && !/오케스트레이션|orchestrat/i.test(i.content))
+    .slice(-6)
+    .map((i) => `- ${i.content.trim().replace(/\s+/g, ' ').slice(0, 600)}`)
+  const goal = [
+    task.goal.trim(),
+    '',
+    `(작업 "${task.title}"을 이어받는다. 저장소는 그 작업의 현재 상태에서 시작하며, 이미 한 일은 다시 하지 말고 남은 일을 나눠라.)`,
+    task.ledger.trim() ? `\n# 지금까지의 진행 (Task Ledger)\n${task.ledger.trim().slice(0, 6000)}` : '',
+    asks.length ? `\n# 사람이 보낸 지시\n${asks.join('\n')}` : ''
+  ]
+    .filter((x) => x !== undefined)
+    .join('\n')
+    .trim()
+  return { title: task.title, goal, plannerChain, workerChain, reviewerChain }
 }
 
 /** 계획 모델 답에서 하위 작업 목록 읽기. 의존 관계 오류·순환은 고치거나 거부 */

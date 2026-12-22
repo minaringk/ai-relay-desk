@@ -912,6 +912,11 @@ export class Engine {
     return this.patchTask(taskId, { config: { ...t.config, roles }, active: { ...t.active, [role]: nextIdx } })
   }
 
+  /** 바깥에서 타임라인에 시스템 알림 한 줄 남기기 */
+  note(taskId: string, text: string, meta?: Record<string, unknown>): void {
+    this.addItem(taskId, 'system', text, meta)
+  }
+
   getTask(id: string): Task | undefined {
     return this.deps.store.getTask(id)
   }

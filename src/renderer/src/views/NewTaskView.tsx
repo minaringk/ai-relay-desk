@@ -71,6 +71,8 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
   }, [workdir])
   const [err, setErr] = useState('')
   const [showGuide, setShowGuide] = useState(false)
+  // 사용자가 흐름을 직접 고르면 그때 추천하던 흐름은 다시 권하지 않음 (목표가 바뀌어 다른 흐름을 추천하면 다시 보임)
+  const [declinedRec, setDeclinedRec] = useState<UiFlow>()
   const rec = useMemo(() => recommendFlow(goal, { isRepo: !!repo, hasWorkdir: !!workdir.trim() }), [goal, repo, workdir])
   const switchFlow = (next: UiFlow) => {
     if (next === 'panel') {
@@ -82,6 +84,10 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
       setChains((c) => ({ ...c, judge: [c.worker[0]] }))
     }
     setFlow(next)
+  }
+  const pickFlow = (next: UiFlow) => {
+    if (rec && rec.flow !== next) setDeclinedRec(rec.flow)
+    switchFlow(next)
   }
 
   useEffect(() => {
@@ -178,7 +184,7 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
           <span className="label"><span className="num">02</span>흐름</span>
           <div className="flow-cards">
             {FLOWS.map((f) => (
-              <button key={f.id} className={`flow-card ${flow === f.id ? 'sel' : ''}`} onClick={() => setFlow(f.id)}>
+              <button key={f.id} className={`flow-card ${flow === f.id ? 'sel' : ''}`} onClick={() => pickFlow(f.id)}>
                 <span className="row" style={{ gap: 7 }}>
                   <FlowIcon id={f.id} />
                   <strong>{f.name}</strong>
@@ -187,7 +193,7 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
               </button>
             ))}
           </div>
-          {rec && rec.flow !== flow && (
+          {rec && rec.flow !== flow && rec.flow !== declinedRec && (
             <div className="hint-box">
               <Lightbulb className="ico" />
               <span>
@@ -210,7 +216,7 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
           {showGuide && (
             <div className="flow-guide">
               {FLOW_GUIDE.map((g) => (
-                <button key={g.flow} className={`flow-guide-row ${flow === g.flow ? 'sel' : ''}`} onClick={() => switchFlow(g.flow)}>
+                <button key={g.flow} className={`flow-guide-row ${flow === g.flow ? 'sel' : ''}`} onClick={() => pickFlow(g.flow)}>
                   <FlowIcon id={g.flow} />
                   <strong>{FLOWS.find((f) => f.id === g.flow)?.name}</strong>
                   <span>{g.when}</span>

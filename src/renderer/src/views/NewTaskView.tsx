@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRightLeft, FlaskConical, GitBranch, Network, Plus, ShieldCheck, Users, X } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, Lightbulb, FlaskConical, GitBranch, Network, Plus, ShieldCheck, Users, X } from 'lucide-react'
 
 function FlowIcon({ id }: { id: string }) {
   const I = id === 'relay' ? ArrowRightLeft : id === 'crosscheck' ? ShieldCheck : id === 'tester' ? FlaskConical : id === 'orchestrate' ? Network : Users
@@ -7,14 +7,10 @@ function FlowIcon({ id }: { id: string }) {
 import { useEffect, useMemo, useState } from 'react'
 import type { FlowType, RoleName, TaskConfig } from '@core/types'
 import { DEFAULT_ROLE_PROMPTS } from '@core/prompts'
+import { FLOW_GUIDE, recommendFlow } from '@core/recommend'
 import { api, orch, projects, tasks, type ProjectRow, type ProviderStatus } from '../api'
 import { ChainEditor } from '../components/ChainEditor'
 import { ModelSelect } from '../components/ModelSelect'
-
-/** 목표가 "여러 모델의 답을 나란히" 원하는 것처럼 보이는지 (Relay·Cross-check·Tester는 한 번에 한 모델만 답함) */
-export function wantsManyAnswers(goal: string): boolean {
-  return /각자|각각|저마다|모델별|모델마다|(셋|넷|둘|모두|다들)[이가은]?\s*(다|의|생각|의견)|여러\s*모델|의견을?\s*(모아|비교)|compare (models|answers)|each (model|of you)/i.test(goal)
-}
 
 type UiFlow = FlowType | 'orchestrate'
 
@@ -74,6 +70,19 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
     return () => clearTimeout(t)
   }, [workdir])
   const [err, setErr] = useState('')
+  const [showGuide, setShowGuide] = useState(false)
+  const rec = useMemo(() => recommendFlow(goal, { isRepo: !!repo, hasWorkdir: !!workdir.trim() }), [goal, repo, workdir])
+  const switchFlow = (next: UiFlow) => {
+    if (next === 'panel') {
+      // 지금 Worker 체인의 모델들을 그대로 패널로
+      const models = chains.worker.filter(Boolean)
+      if (models.length >= 2 && panelModels.every((m) => !m)) setPanelModels(models)
+      if (!chains.judge.length && models[0]) setChains((c) => ({ ...c, judge: [models[0]] }))
+    } else if (next === 'orchestrate' && !chains.judge.length && chains.worker[0]) {
+      setChains((c) => ({ ...c, judge: [c.worker[0]] }))
+    }
+    setFlow(next)
+  }
 
   useEffect(() => {
     setChains((c) => (c.worker.length ? c : { ...c, worker: defaultChain }))
@@ -178,24 +187,36 @@ export function NewTaskView({ providers, defaultChain, onCreated, initialWorkdir
               </button>
             ))}
           </div>
-          {flow !== 'panel' && flow !== 'orchestrate' && wantsManyAnswers(goal) && (
+          {rec && rec.flow !== flow && (
             <div className="hint-box">
-              <Users className="ico" />
+              <Lightbulb className="ico" />
               <span>
-                {FLOWS.find((f) => f.id === flow)?.name}는 한 번에 한 모델만 답합니다. 여러 모델의 답을 각각 받으려면 <strong>Panel</strong>을 쓰세요.
+                추천: <strong>{FLOWS.find((f) => f.id === rec.flow)?.name}</strong> — {rec.reason}
+                {rec.note && <span className="muted"> {rec.note}</span>}
               </span>
-              <button
-                className="btn small primary"
-                onClick={() => {
-                  // 지금 Worker 체인의 모델들을 그대로 패널로
-                  const models = chains.worker.filter(Boolean)
-                  if (models.length >= 2 && panelModels.every((m) => !m)) setPanelModels(models)
-                  if (!chains.judge.length && models[0]) setChains((c) => ({ ...c, judge: [models[0]] }))
-                  setFlow('panel')
-                }}
-              >
-                Panel로 바꾸기
+              <button className="btn small primary" onClick={() => switchFlow(rec.flow)}>
+                {FLOWS.find((f) => f.id === rec.flow)?.name}로 바꾸기
               </button>
+            </div>
+          )}
+          {rec && rec.flow === flow && rec.note && (
+            <div className="muted small row" style={{ gap: 6 }}>
+              <Lightbulb className="ico" style={{ width: 13, height: 13 }} /> {rec.note}
+            </div>
+          )}
+          <button className="link-btn small" style={{ alignSelf: 'flex-start' }} onClick={() => setShowGuide(!showGuide)}>
+            {showGuide ? '안내 닫기' : '어떤 흐름을 써야 할지 모르겠다면?'}
+          </button>
+          {showGuide && (
+            <div className="flow-guide">
+              {FLOW_GUIDE.map((g) => (
+                <button key={g.flow} className={`flow-guide-row ${flow === g.flow ? 'sel' : ''}`} onClick={() => switchFlow(g.flow)}>
+                  <FlowIcon id={g.flow} />
+                  <strong>{FLOWS.find((f) => f.id === g.flow)?.name}</strong>
+                  <span>{g.when}</span>
+                </button>
+              ))}
+              <span className="muted small">목표를 적으면 위에 추천이 뜹니다. 고른 흐름은 언제든 바꿀 수 있습니다.</span>
             </div>
           )}
         </div>

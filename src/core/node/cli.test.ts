@@ -231,6 +231,28 @@ describe('공통', () => {
     expect(Date.now() - t0).toBeLessThan(5000)
   })
 
+  it('출력 없이 멈추면 시간 초과 안내 (답 글을 오류로 보이지 않음)', async () => {
+    const out = join(dir, 'idle.out')
+    writeFileSync(out, '')
+    const p = new CliProvider({ id: 'c', label: 'Claude', type: 'cli-claude', bin, timeoutMs: 300, env: { FAKE_OUT: out, FAKE_LOG: join(dir, 'idle.log'), FAKE_SLEEP: '1' } })
+    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.error?.message).toContain('출력 없이 멈춰')
+  })
+
+  it('비정상 종료 + stderr 없음 → 모델의 중간 설명 글을 오류 메시지·분류에 쓰지 않음', async () => {
+    const narration = 'fold 3/20 is done. The background task will notify me. Checking the rate limit files:'
+    const { p } = setup(
+      'cli-claude',
+      [{ type: 'assistant', message: { content: [{ type: 'text', text: narration }] } }],
+      { FAKE_CODE: '143' }
+    )
+    const r = await p.run(req(dir), () => {}, new AbortController().signal)
+    expect(r.text).toContain('fold 3/20')
+    expect(r.error?.kind).toBe('other')
+    expect(r.error?.message).not.toContain('fold 3/20')
+    expect(r.error?.message).toContain('종료 코드 143')
+  })
+
   it('실행 파일 없음 → auth(설치 필요)', async () => {
     const p = new CliProvider({ id: 'x', label: 'x', type: 'cli-claude', bin: join(dir, 'nope') })
     const r = await p.run(req(dir), () => {}, new AbortController().signal)

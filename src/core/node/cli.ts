@@ -527,9 +527,14 @@ export class CliProvider implements Provider {
 
     return new Promise((resolve) => {
       let stderr = ''
+      // JSON이 아닌 stdout 줄 (일부 CLI는 오류를 여기로 찍는다). 모델의 답 글과는 따로 모은다
+      let rawOut = ''
       let buf = ''
       let settled = false
+      let idleTimer: ReturnType<typeof setTimeout> | undefined
+      let timedOut = false
       const done = (r: RunResult) => {
+        if (idleTimer) clearTimeout(idleTimer)
         if (!settled) {
           settled = true
           resolve(r)
@@ -538,9 +543,18 @@ export class CliProvider implements Provider {
       const child = spawn(this.opts.bin, args, {
         cwd,
         env: { ...cleanEnv(), ...this.opts.env, ...moreEnv, NO_COLOR: '1', FORCE_COLOR: '0' },
-        signal,
-        timeout: this.opts.timeoutMs ?? 20 * 60_000
+        signal
       })
+      // 시간 제한은 '출력 없이 멈춘 시간' 기준 — 오래 걸리는 작업(백그라운드 실험 등)을 진행 중에 끊지 않는다
+      const idleMs = this.opts.timeoutMs ?? 20 * 60_000
+      const touch = () => {
+        if (idleTimer) clearTimeout(idleTimer)
+        idleTimer = setTimeout(() => {
+          timedOut = true
+          child.kill('SIGTERM')
+        }, idleMs)
+      }
+      touch()
       const handleLine = (line: string) => {
         const s = line.trim()
         if (!s) return
@@ -557,11 +571,13 @@ export class CliProvider implements Provider {
             /* JSON이 아니면 원문 텍스트로 */
           }
         }
+        rawOut = (rawOut + s + '\n').slice(-20_000)
         st.text += s + '\n'
         onEvent({ type: 'text', delta: s + '\n' })
       }
       child.stdout.setEncoding('utf8')
       child.stdout.on('data', (d: string) => {
+        touch()
         buf += d
         let i: number
         while ((i = buf.indexOf('\n')) >= 0) {
@@ -571,6 +587,7 @@ export class CliProvider implements Provider {
       })
       child.stderr.setEncoding('utf8')
       child.stderr.on('data', (d: string) => {
+        touch()
         stderr = (stderr + d).slice(-20_000)
       })
       child.on('error', (e: NodeJS.ErrnoException) => {
@@ -581,9 +598,18 @@ export class CliProvider implements Provider {
         if (buf) handleLine(buf)
         if (signal.aborted) return done({ text: st.text, usage: st.usage, stopReason: 'error', error: { kind: 'other', message: '사용자가 중지함' } })
         let error = st.error
-        if (!error && code !== 0) {
-          const msg = (stderr.trim() || st.text.trim() || `종료 코드 ${code}${sig ? ` (${sig})` : ''}`).slice(-1500)
-          error = { kind: classifyError({ message: msg }), message: msg }
+        if (!error && timedOut) {
+          error = {
+            kind: 'other',
+            message: `${this.opts.label}가 ${Math.round(idleMs / 60_000)}분 동안 아무 출력 없이 멈춰 있어 중지했습니다. 받은 부분까지는 위에 남겨 두었습니다.`
+          }
+        } else if (!error && code !== 0) {
+          // 모델의 답 글(st.text)은 오류 원문이 아니다 — 오류로 보여 주거나 분류(인계 판단)에 쓰지 않는다
+          const detail = (stderr.trim() || rawOut.trim()).slice(-1500)
+          const exit = `종료 코드 ${code ?? '?'}${sig ? ` (${sig})` : ''}`
+          error = detail
+            ? { kind: classifyError({ message: detail }), message: detail }
+            : { kind: 'other', message: `${this.opts.label}가 오류 메시지 없이 끝났습니다 (${exit}). 받은 부분까지는 위에 남겨 두었습니다.` }
         }
         // 계정·플랜 문제: Google이 Gemini CLI의 개인 OAuth(Code Assist for individuals) 로그인을 더 이상 받지 않음
         if (error && /no longer supported for Gemini Code Assist|migrate to the Antigravity/i.test(stderr + error.message)) {
